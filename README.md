@@ -1,5 +1,19 @@
 # Beam — ephemeral, peer-to-peer-first file sharing
 
+## Launch (Beam is a Node.js app: the backend is `server.js`)
+Install **Node.js 18+ (LTS)** from https://nodejs.org once, then:
+
+| System | How |
+|---|---|
+| Windows | double-click **start.bat** |
+| macOS | double-click **start.command** (first time: right-click → Open) |
+| Linux | `./start.sh` |
+| Any | `npm install` then `npm start`, then open http://localhost:3000 |
+| Docker | `docker build -t beam . && docker run -p 3000:3000 beam` |
+
+Dependencies are already bundled in `node_modules`. The site must be opened through the running server — it can't be hosted on static hosts (GitHub Pages, Netlify static, etc.) or opened as a file. To put it on the internet, run it on any Node/Docker host (VPS, Fly.io, Railway, Render) behind HTTPS and set `TRUST_PROXY=1`.
+
+
 No accounts. No permanent storage. Every session dies after exactly 5 minutes (server-enforced).
 
 ## Run
@@ -54,3 +68,6 @@ Node 18+.
 ## Troubleshooting
 - **Page appears without styling / "Can't reach the Beam server"**: the app must be served by `npm start` (it uses root paths like `/styles.css` and a WebSocket backend). Don't double-click `index.html` and don't serve this folder with another static server. Open `http://localhost:3000`.
 - **Old version after updating**: hard-refresh once, or unregister the service worker (DevTools → Application).
+
+## Tested in a real browser
+The project was verified with headless Chromium: two pages doing a real WebRTC transfer (byte-identical files, badge "Local network"), server fallback with WebRTC disabled, ZIP download, deny/kick/approve-and-trust, Privacy mode, Nearby listing, cancel/expiry pages, themes, manifest and service worker. Not verifiable in that environment: real phones, camera scanning, cross-network NAT traversal and iOS/Safari behavior — please test those on your devices.

@@ -12,7 +12,7 @@ const P = { // Lucide icon paths
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/>', qr: '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1"/>',
   hash: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>', zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>', users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
-  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', gear: '<path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
   trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>', link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   plus: '<path d="M5 12h14M12 5v14"/>', alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>', camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>'
 };
@@ -22,12 +22,12 @@ const fmtT = s => { s = Math.max(0, Math.ceil(s)); return String(Math.floor(s / 
 const store = { get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const UA = navigator.userAgent, isIOS = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), isMobile = /Android|iP(hone|ad|od)/.test(UA) || isIOS;
 const guessDevice = () => /iPhone/.test(UA) ? 'iPhone' : isIOS ? 'iPad' : /Android/.test(UA) ? (/Mobile/.test(UA) ? 'Android Phone' : 'Android Tablet') : /Windows/.test(UA) ? 'Windows PC' : /Mac/.test(UA) ? 'MacBook' : /CrOS/.test(UA) ? 'Chromebook' : 'Linux PC';
-const devName = () => store.get('dname', guessDevice());
+const devName = () => store.get('dname', guessDevice() + ' ' + did.slice(0, 3).toUpperCase());
 const did = (() => { let d = store.get('did'); if (!d) { d = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''); store.set('did', d); } return d; })();
 const devIcon = t => /iPhone|Android Phone|iPad|Tablet/.test(t) ? 'phone' : 'monitor';
 const MODES = { direct: 'Direct connection', local: 'Local network', relay: 'Secure relay (TURN)', server: 'Secure server connection', connecting: 'Connecting…' };
 const badge = m => `<span class="badge ${m}" title="${m === 'direct' ? 'Peer-to-peer over the internet (WebRTC)' : m === 'local' ? 'Peer-to-peer on your local network (WebRTC)' : m === 'server' ? 'Files pass through the server temporarily' : ''}">${MODES[m] || m}</span>`;
-function toast(msg, kind = '') { const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg; $('#toasts').append(t); setTimeout(() => t.remove(), 4000); }
+function toast(msg, kind = '') { const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg; const tc = $('#toasts'); while (tc.children.length >= 3) tc.firstChild.remove(); tc.append(t); setTimeout(() => t.remove(), 4000); }
 function notify(title, body) { toast(title + (body ? ' — ' + body : '')); try { if ('Notification' in window && Notification.permission === 'granted' && document.hidden) new Notification(title, { body, icon: '/icons/icon-192.png' }); } catch {} }
 const copy = async (txt, ok = 'Copied') => { try { await navigator.clipboard.writeText(txt); } catch { const i = document.createElement('input'); i.value = txt; document.body.append(i); i.select(); document.execCommand('copy'); i.remove(); } toast(ok); };
 const S = { cfg: { ice: [], lan: [], ttl: 300000 } };
@@ -42,7 +42,16 @@ function openWS(onmsg, onopen, onclose) {
     ws.onclose = () => { if (!closed) { onclose && onclose(); setTimeout(c, Math.min(5000, 500 * 2 ** retry++)); } }; })();
   return api;
 }
+function videoThumb(file) {
+  return new Promise(res => { const v = document.createElement('video'), u = URL.createObjectURL(file); let done = false;
+    const fin = x => { if (done) return; done = true; URL.revokeObjectURL(u); res(x); };
+    v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = u; setTimeout(() => fin(''), 4000);
+    v.onerror = () => fin(''); v.onloadedmetadata = () => { v.currentTime = Math.min(1, (v.duration || 1) / 4); };
+    v.onseeked = () => { try { const sc = Math.min(1, 96 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas'); c.width = Math.max(1, v.videoWidth * sc | 0); c.height = Math.max(1, v.videoHeight * sc | 0);
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); fin(c.toDataURL('image/jpeg', .6)); } catch { fin(''); } }; });
+}
 async function thumb(file) {
+  if (/^video\//.test(file.type) && file.size < 2e9) return videoThumb(file);
   if (!/^image\/(png|jpe?g|webp|gif|bmp|avif)/.test(file.type) || file.size > 40e6) return '';
   try { const bm = await createImageBitmap(file), sc = Math.min(1, 96 / Math.max(bm.width, bm.height)), c = document.createElement('canvas');
     c.width = Math.max(1, bm.width * sc | 0); c.height = Math.max(1, bm.height * sc | 0); c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close(); return c.toDataURL('image/jpeg', .6); } catch { return ''; }
@@ -156,7 +165,8 @@ function viewSend() {
       case 'left': { const r = st.recips.get(m.rid); if (r) { r.status = 'left'; drawR(); } break; }
       case 'sig': onSig(m.rid, m.d); break;
       case 'upload': upload(m.fid); break;
-      case 'prog': { const r = st.recips.get(m.rid); if (!r) break; r.prog = m; if (m.done && m.fdone === m.ftotal) { r.finished = true; notify('Download complete', r.name); } if (m.failed) r.failed = true; drawR(); break; }
+      case 'dl': notify('File downloaded', (st.recips.get(m.rid)?.name || 'Device') + ' · ' + m.name); break;
+      case 'prog': { const r = st.recips.get(m.rid); if (!r) break; r.prog = m; if (m.done && m.fdone === m.ftotal) { r.finished = true; if (m.mode !== 'server') notify('Download complete', r.name); } if (m.failed) r.failed = true; drawR(); break; }
       case 'expired': end(m.reason === 'cancelled' ? 'cancelled' : 'expired'); break;
     }
   }

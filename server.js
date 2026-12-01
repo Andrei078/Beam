@@ -213,7 +213,7 @@ app.get('/api/s/:token/f/:fid', (req, res) => {
   const a = authRecipient(req, res); if (!a) return;
   const f = a.s.files.get(req.params.fid); if (!f || f.state !== 'ready') return res.sendStatus(404);
   res.set({ 'Content-Disposition': cd(f.name), 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
-  res.on('finish', () => res.statusCode < 300 && send(a.s.sender, { t: 'prog', rid: a.r.rid, fid: f.id, name: f.name, pct: 100, speed: 0, mode: 'server', fdone: 1, ftotal: 1, done: true }));
+  res.on('finish', () => res.statusCode < 300 && send(a.s.sender, { t: 'dl', rid: a.r.rid, name: f.name }));
   res.sendFile(f.path, { dotfiles: 'allow' });
 });
 app.get('/api/s/:token/zip', (req, res) => {
@@ -223,7 +223,7 @@ app.get('/api/s/:token/zip', (req, res) => {
   res.set({ 'Content-Disposition': cd('Beam-files.zip'), 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
   const z = archiver('zip', { store: true }), used = new Set(); z.on('error', () => res.destroy()); z.pipe(res);
   list.forEach(f => { let nm = f.name, i = 1; while (used.has(nm)) nm = f.name.replace(/(\.[^.]*)?$/, ` (${i++})$1`); used.add(nm); z.file(f.path, { name: nm }); });
-  res.on('finish', () => send(a.s.sender, { t: 'prog', rid: a.r.rid, fid: 'zip', name: 'ZIP archive', pct: 100, speed: 0, mode: 'server', fdone: list.length, ftotal: list.length, done: true }));
+  res.on('finish', () => send(a.s.sender, { t: 'dl', rid: a.r.rid, name: 'ZIP archive (' + list.length + ' files)' }));
   z.finalize();
 });
 
