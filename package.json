@@ -1,0 +1,14 @@
+{
+  "name": "beam-file-sharing",
+  "version": "1.0.0",
+  "description": "Cross-platform, ephemeral, WebRTC-first file sharing with server fallback",
+  "main": "server.js",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js",
+    "cert": "mkdir -p certs && openssl req -x509 -newkey rsa:2048 -nodes -keyout certs/key.pem -out certs/cert.pem -days 365 -subj /CN=beam.local"
+  },
+  "dependencies": { "archiver": "^7.0.1", "express": "^4.19.2", "jsqr": "^1.4.0", "qrcode": "^1.5.4", "ws": "^8.18.0" }
+}

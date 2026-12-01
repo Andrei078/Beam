@@ -1,0 +1,56 @@
+# Beam — ephemeral, peer-to-peer-first file sharing
+
+No accounts. No permanent storage. Every session dies after exactly 5 minutes (server-enforced).
+
+## Run
+```bash
+npm install
+npm start          # http://localhost:3000 — also prints your LAN address
+```
+Node 18+.
+
+## Test on two devices (same Wi-Fi)
+1. `npm run cert`, then `TLS_CERT=certs/cert.pem TLS_KEY=certs/key.pem npm start`
+2. Open the printed `https://192.168.x.x:3000` on PC and phone; accept the certificate warning once on each.
+   HTTPS matters: in-app **camera scanning**, **PWA install**, the service worker and save-to-disk streaming need a secure context. Without HTTPS, code/link/WebRTC transfers still work and you can scan the QR with the phone's own camera app.
+3. PC: *Send files* → choose files → *Start transfer*. Phone: *Receive* → scan QR / type code / tap the device under *Nearby*.
+4. PC: approve the phone. Phone: *Download selected*. The badge shows **Local network** (host↔host ICE pair), **Direct connection** (STUN-reflexive), **Secure relay (TURN)** or **Secure server connection** (fallback).
+5. Test fallback: set `STUN_URLS=` (empty) and use different networks, or block UDP.
+
+## Environment variables
+| Var | Default | Meaning |
+|---|---|---|
+| `PORT` | 3000 | listen port |
+| `SESSION_TTL_SECONDS` | 300 | session lifetime (keep 300 for the 5-minute spec) |
+| `MAX_FILE_MB` / `MAX_SESSION_MB` / `MAX_FILES` | 2048 / 4096 / 100 | limits |
+| `TMP_DIR` | OS tmp/beam-tmp | fallback storage (wiped at start) |
+| `TLS_CERT`, `TLS_KEY` | – | enable HTTPS directly |
+| `TRUST_PROXY` | 0 | set 1 behind nginx/Caddy (uses X-Forwarded-For, HSTS) |
+| `PUBLIC_URL` | – | force the origin encoded in QR/links |
+| `STUN_URLS` | Google STUN | comma list; empty = LAN-only, no third party |
+| `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | – | optional TURN for strict NATs |
+
+## Architecture
+- **Server (`server.js`)**: Express + `ws`. In-memory sessions (single instance; multi-instance needs Redis + sticky WebSockets). A `setTimeout` per session plus a 2 s sweeper expire sessions, notify clients, close sockets and delete temp files even if the sender closed the tab.
+- **Codes/links**: 6-digit code from `crypto.randomInt`, unique among live sessions; link = 128-bit random token (`/r/<token>`); QR encodes the link. 10 wrong codes / 10 min / IP → 429.
+- **Approval**: recipients wait; file names and sizes are sent only after sender approval (or Auto Accept for trusted device IDs). Each approved recipient gets its own secret download key.
+- **Smart transfer**: after approval the recipient opens a WebRTC DataChannel (signaling over WebSocket). 64 KB chunks with `bufferedAmount` backpressure; written straight to disk (File System Access API) or to a Blob. If the channel isn't open within 8 s, drops, or the file is too big to buffer on that device, the file goes via **server fallback**: the sender streams it once to temp storage, all recipients share that one copy, HTTP Range supported, multi-file ZIP via `archiver`.
+- **Connection badge** comes from `getStats()` on the selected ICE pair; it never claims more than it measured.
+- **Nearby devices**: browsers can't scan networks, so senders register with the server, which lists non-private sessions to clients on the same "network key" (same public IP, or private LAN when the server itself is on your LAN). A heuristic; VPN/CGNAT/guest Wi-Fi can break it, and the UI says so.
+- **Security**: CSP + hardening headers, rate limits, size/count limits, sanitized names (stored under random IDs), constant-time key checks, same-origin WebSocket check, downloads forced as attachment/octet-stream, temp dir mode 0700.
+- **PWA**: manifest, maskable icons, service worker (app shell only; `/api` and `/ws` never cached), install button (iOS shows Add-to-Home-Screen steps).
+
+## Limitations (honest)
+- Transfers only run while the page is open. No background transfers; iOS may suspend locked/background tabs.
+- Stream-to-disk needs desktop Chromium. Elsewhere P2P files buffer in memory, so above ~150 MB (mobile) / ~400 MB (desktop) Beam uses the server relay.
+- A broken P2P file restarts (via relay). Relay downloads are browser-resumable (Range).
+- Several files over P2P download one by one; Safari may block repeated downloads, so tick *ZIP* (uses relay).
+- Previews: image thumbnails only; no video/PDF previews.
+- Default STUN is Google's; set `STUN_URLS=` to avoid third parties.
+
+## Tests
+`npm test`: real-server integration test (sessions, approval gate, sanitization, fallback upload/download, Range, ZIP, auth, limits, lockout, server-side expiry + deletion).
+
+## Troubleshooting
+- **Page appears without styling / "Can't reach the Beam server"**: the app must be served by `npm start` (it uses root paths like `/styles.css` and a WebSocket backend). Don't double-click `index.html` and don't serve this folder with another static server. Open `http://localhost:3000`.
+- **Old version after updating**: hard-refresh once, or unregister the service worker (DevTools → Application).

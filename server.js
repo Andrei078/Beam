@@ -1,0 +1,260 @@
+'use strict';
+/* Beam server: HTTP API + WebSocket signaling + ephemeral fallback storage.
+   All expiry is enforced here; the browser countdown is cosmetic. */
+const express = require('express'), http = require('http'), https = require('https');
+const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
+const { WebSocketServer } = require('ws'), QRCode = require('qrcode'), archiver = require('archiver');
+
+const E = process.env;
+const PORT = +E.PORT || 3000;
+const TTL = (+E.SESSION_TTL_SECONDS || 300) * 1000;               // 5 minutes
+const MAX_FILE = (+E.MAX_FILE_MB || 2048) * 1048576;
+const MAX_SESSION = (+E.MAX_SESSION_MB || 4096) * 1048576;
+const MAX_FILES = +E.MAX_FILES || 100;
+const TMP = E.TMP_DIR || path.join(os.tmpdir(), 'beam-tmp');
+const TRUST = E.TRUST_PROXY === '1';
+const PUBLIC = (E.PUBLIC_URL || '').replace(/\/$/, '');
+const ICE = [];
+if ((E.STUN_URLS ?? 'stun:stun.l.google.com:19302').trim()) ICE.push({ urls: (E.STUN_URLS ?? 'stun:stun.l.google.com:19302').split(',').map(s => s.trim()) });
+if (E.TURN_URL) ICE.push({ urls: E.TURN_URL.split(','), username: E.TURN_USERNAME, credential: E.TURN_CREDENTIAL });
+
+fs.rmSync(TMP, { recursive: true, force: true });                 // nothing survives a restart
+fs.mkdirSync(TMP, { recursive: true, mode: 0o700 });
+
+const rnd = n => crypto.randomBytes(n).toString('base64url');
+const safeEq = (a, b) => { a = Buffer.from(String(a)); b = Buffer.from(String(b)); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const sessions = new Map(), byToken = new Map(), byCode = new Map();
+
+/* ---------- helpers ---------- */
+const ipOf = req => ((TRUST && req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+const isPriv = ip => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|f[cd]|fe80)/i.test(ip);
+const netKey = ip => isPriv(ip) ? 'lan' : ip;   // public IP (same NAT) or "private LAN" when the server itself runs on a LAN
+function deviceType(ua = '') {
+  if (/iPhone/.test(ua)) return 'iPhone'; if (/iPad/.test(ua)) return 'iPad';
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android Phone' : 'Android Tablet';
+  if (/Windows/.test(ua)) return 'Windows PC'; if (/Macintosh|Mac OS X/.test(ua)) return 'Mac';
+  if (/CrOS/.test(ua)) return 'Chromebook'; if (/Linux/.test(ua)) return 'Linux PC'; return 'Device';
+}
+const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, n);
+const safeName = s => clean(s, 200).replace(/[\\/:*?"|]/g, '_').replace(/^\.+/, '_') || 'file';
+const send = (ws, o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+const buckets = new Map();
+const hit = (k, max, win) => { const n = Date.now(); let b = buckets.get(k); if (!b || b.r < n) { b = { c: 0, r: n + win }; buckets.set(k, b); } return ++b.c <= max; };
+setInterval(() => { const n = Date.now(); for (const [k, b] of buckets) if (b.r < n) buckets.delete(k); }, 60000).unref();
+const pub = f => ({ id: f.id, name: f.name, size: f.size, type: f.type, thumb: f.thumb });
+const cd = n => `attachment; filename="${n.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(n)}`;
+
+function newCode() {
+  for (let i = 0; i < 1000; i++) { const c = String(crypto.randomInt(0, 1e6)).padStart(6, '0'); if (!byCode.has(c)) return c; }
+  throw new Error('Server busy, try again');
+}
+
+/* ---------- session lifecycle ---------- */
+function expire(s, reason = 'expired') {
+  if (!sessions.delete(s.sid)) return;
+  byToken.delete(s.token); byCode.delete(s.code); clearTimeout(s.timer);
+  const msg = { t: 'expired', reason };
+  send(s.sender, msg); s.recips.forEach(r => { send(r.ws, msg); try { r.ws && r.ws.close(); } catch {} });
+  try { s.sender && s.sender.close(); } catch {}
+  fs.rm(s.dir, { recursive: true, force: true }, () => {});
+}
+setInterval(() => { const n = Date.now(); for (const s of [...sessions.values()]) if (s.expires <= n) expire(s); }, 2000).unref();
+const live = t => { const s = byToken.get(t); return s && s.expires > Date.now() ? s : null; };
+
+function createSession(ws, req, m) {
+  if (!hit('mk:' + ipOf(req), 20, 600000)) throw new Error('Too many sessions created. Try again later.');
+  if (!Array.isArray(m.files) || !m.files.length || m.files.length > MAX_FILES) throw new Error(`Select 1–${MAX_FILES} files.`);
+  const sid = rnd(12), dir = path.join(TMP, sid), files = new Map(); let total = 0;
+  m.files.forEach(f => {
+    const size = Number(f.size);
+    if (!Number.isFinite(size) || size < 0) throw new Error('Invalid file size.');
+    if (size > MAX_FILE) throw new Error(`"${safeName(f.name)}" exceeds the ${Math.round(MAX_FILE / 1048576)} MB per-file limit.`);
+    total += size;
+    const id = 'f' + files.size, type = /^[\w.+-]+\/[\w.+-]+$/.test(f.type || '') ? f.type : '';
+    const thumb = typeof f.thumb === 'string' && f.thumb.length < 14000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f.thumb) ? f.thumb : '';
+    files.set(id, { id, name: safeName(f.name), size, type, thumb, state: 'none', path: null });
+  });
+  if (total > MAX_SESSION) throw new Error('Total size exceeds the session limit.');
+  fs.mkdirSync(dir, { mode: 0o700 });
+  const s = {
+    sid, token: rnd(16), code: newCode(), skey: rnd(24), expires: Date.now() + TTL, dir, files, recips: new Map(),
+    name: clean(m.name, 40) || deviceType(req.headers['user-agent']), type: deviceType(req.headers['user-agent']),
+    desc: clean(m.desc, 120), visible: m.visible !== false, net: netKey(ipOf(req)), did: clean(m.did, 64), sender: ws
+  };
+  s.timer = setTimeout(() => expire(s), TTL);
+  sessions.set(sid, s); byToken.set(s.token, s); byCode.set(s.code, s);
+  ws.ctx = { s, role: 'sender' };
+  return s;
+}
+
+function approvedPayload(s, r) { return { t: 'approved', rid: r.rid, key: r.key, files: [...s.files.values()].map(pub), device: s.name, desc: s.desc, expires: s.expires, now: Date.now() }; }
+
+function onMessage(ws, req, m) {
+  const c = ws.ctx;
+  if (m.t === 'create' && !c) {
+    try { const s = createSession(ws, req, m);
+      send(ws, { t: 'created', sid: s.sid, token: s.token, code: s.code, skey: s.skey, expires: s.expires, now: Date.now(), ids: [...s.files.keys()] });
+    } catch (e) { send(ws, { t: 'error', msg: e.message }); } return;
+  }
+  if (m.t === 'resume' && !c) {
+    const s = sessions.get(String(m.sid)); if (!s || s.expires <= Date.now() || !safeEq(m.skey, s.skey)) return send(ws, { t: 'expired' });
+    s.sender = ws; ws.ctx = { s, role: 'sender' };
+    send(ws, { t: 'resumed', expires: s.expires, now: Date.now(), recips: [...s.recips.values()].map(r => ({ rid: r.rid, name: r.name, device: r.device, did: r.did, status: r.status })) });
+    s.files.forEach(f => f.state === 'requested' && send(ws, { t: 'upload', fid: f.id })); return;
+  }
+  if (m.t === 'join' && !c) {
+    if (!hit('jn:' + ipOf(req), 60, 60000)) return send(ws, { t: 'error', msg: 'Too many requests.' });
+    const s = live(String(m.token)); if (!s) return send(ws, { t: 'gone' });
+    const old = m.resume && s.recips.get(String(m.resume.rid));
+    if (old && old.key && safeEq(m.resume.key, old.key)) { old.ws = ws; old.status = 'approved'; ws.ctx = { s, role: 'recip', rid: old.rid }; send(ws, approvedPayload(s, old)); send(s.sender, { t: 'status', rid: old.rid, status: 'approved' }); return; }
+    if (s.recips.size >= 20) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
+    const r = { rid: rnd(9), ws, name: clean(m.name, 40) || 'Device', device: deviceType(req.headers['user-agent']), did: clean(m.did, 64), status: 'pending', key: null };
+    s.recips.set(r.rid, r); ws.ctx = { s, role: 'recip', rid: r.rid };
+    send(ws, { t: 'pending', rid: r.rid, device: s.name, expires: s.expires, now: Date.now() });
+    send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did }); return;
+  }
+  if (!c) return;
+  const { s } = c;
+  if (s.expires <= Date.now()) return expire(s);
+  if (c.role === 'sender') {
+    const r = s.recips.get(String(m.rid));
+    switch (m.t) {
+      case 'approve': if (r && r.status === 'pending') { r.status = 'approved'; r.key = rnd(18); send(r.ws, approvedPayload(s, r)); send(ws, { t: 'status', rid: r.rid, status: 'approved' }); } break;
+      case 'deny': if (r) { send(r.ws, { t: 'denied' }); s.recips.delete(r.rid); try { r.ws && r.ws.close(); } catch {} } break;
+      case 'kick': if (r) { send(r.ws, { t: 'kicked' }); s.recips.delete(r.rid); try { r.ws && r.ws.close(); } catch {} } break;
+      case 'sig': if (r && r.status === 'approved' && m.d && typeof m.d === 'object') send(r.ws, { t: 'sig', d: m.d }); break;
+      case 'cancel': expire(s, 'cancelled'); break;
+    }
+  } else {
+    const r = s.recips.get(c.rid); if (!r || r.status !== 'approved') return;
+    switch (m.t) {
+      case 'sig': if (m.d && typeof m.d === 'object') send(s.sender, { t: 'sig', rid: r.rid, d: m.d }); break;
+      case 'need': { const f = s.files.get(String(m.fid)); if (!f) break;
+        if (f.state === 'ready') send(ws, { t: 'ready', fid: f.id });
+        else if (f.state === 'none') { if (!s.sender) send(ws, { t: 'unavailable', fid: f.id }); else { f.state = 'requested'; send(s.sender, { t: 'upload', fid: f.id }); } }
+        break; }
+      case 'prog': send(s.sender, { t: 'prog', rid: r.rid, fid: String(m.fid || '').slice(0, 12), name: clean(m.name, 100), pct: Math.min(100, Math.max(0, +m.pct || 0)), speed: Math.max(0, +m.speed || 0),
+        mode: ['direct', 'local', 'relay', 'server', 'connecting'].includes(m.mode) ? m.mode : 'connecting', fdone: +m.fdone || 0, ftotal: +m.ftotal || 0, done: !!m.done, failed: !!m.failed }); break;
+    }
+  }
+}
+
+/* ---------- HTTP ---------- */
+const app = express();
+app.disable('x-powered-by'); app.set('trust proxy', TRUST);
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
+    'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()'
+  });
+  if (TRUST || req.secure) res.set('Strict-Transport-Security', 'max-age=31536000');
+  next();
+});
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); hit('api:' + ipOf(req), 600, 60000) ? next() : res.status(429).json({ error: 'rate_limited' }); });
+
+const isLocalHost = h => /^(localhost|127\.|\[::1\])/.test(h || '');
+app.get('/api/config', (req, res) => {
+  const lan = [];
+  if (isLocalHost(req.hostname)) for (const l of Object.values(os.networkInterfaces())) for (const a of l || []) if (a.family === 'IPv4' && !a.internal) lan.push(`${req.protocol}://${a.address}:${PORT}`);
+  res.json({ ttl: TTL, maxFile: MAX_FILE, maxSession: MAX_SESSION, maxFiles: MAX_FILES, ice: ICE, lan, publicUrl: PUBLIC, now: Date.now() });
+});
+
+app.get('/api/code/:code', (req, res) => {
+  const ip = ipOf(req), fk = 'cf:' + ip, b = buckets.get(fk);
+  if (b && b.r > Date.now() && b.c >= 10) return res.status(429).json({ error: 'locked' });   // brute-force lockout
+  const s = /^\d{6}$/.test(req.params.code) && byCode.get(req.params.code);
+  if (!s || s.expires <= Date.now()) { hit(fk, 10, 600000); return res.status(404).json({ error: 'invalid' }); }
+  res.json({ token: s.token });
+});
+
+app.get('/api/t/:token', (req, res) => {
+  const s = live(req.params.token); if (!s) return res.status(410).json({ error: 'expired' });
+  res.json({ device: s.name, expires: s.expires, now: Date.now() });
+});
+
+app.get('/api/nearby', (req, res) => {
+  const k = netKey(ipOf(req)), did = String(req.query.did || ''), n = Date.now();
+  res.json([...sessions.values()].filter(s => s.visible && s.net === k && s.expires > n && s.did !== did)
+    .map(s => ({ token: s.token, name: s.name, type: s.type, desc: s.desc, count: s.files.size, expires: s.expires })));
+});
+
+app.get('/api/qr.png', async (req, res) => {
+  const u = String(req.query.u || '');
+  if (!/^https?:\/\/[^/\s]{1,100}\/r\/[A-Za-z0-9_-]{16,32}$/.test(u)) return res.sendStatus(400);
+  res.type('png').send(await QRCode.toBuffer(u, { width: 512, margin: 2, errorCorrectionLevel: 'M' }));
+});
+
+// Sender streams a file to temp storage ONLY when a recipient needs the server fallback. Stored once, shared by all recipients.
+app.put('/api/s/:token/up/:fid', (req, res) => {
+  const s = live(req.params.token); if (!s) return res.sendStatus(410);
+  if (!safeEq(req.headers['x-sender-key'] || '', s.skey)) return res.sendStatus(403);
+  const f = s.files.get(req.params.fid); if (!f) return res.sendStatus(404);
+  if (f.state === 'ready' || f.state === 'uploading') return res.sendStatus(409);
+  f.state = 'uploading';
+  const p = path.join(s.dir, f.id), out = fs.createWriteStream(p, { mode: 0o600 }); let n = 0, done = false;
+  const fail = () => { if (done) return; done = true; out.destroy(); fs.rm(p, { force: true }, () => {}); f.state = 'none';
+    s.recips.forEach(r => send(r.ws, { t: 'unavailable', fid: f.id })); };
+  req.on('data', c => { n += c.length; if (n > f.size) { fail(); res.status(413).end(); req.destroy(); } });
+  req.on('aborted', fail); out.on('error', fail);
+  out.on('finish', () => {
+    if (done) return; if (n !== f.size) { fail(); return res.sendStatus(400); }
+    done = true; f.state = 'ready'; f.path = p; s.recips.forEach(r => r.status === 'approved' && send(r.ws, { t: 'ready', fid: f.id })); res.sendStatus(204);
+  });
+  req.pipe(out);
+});
+
+function authRecipient(req, res) {
+  const s = live(req.params.token); if (!s) { res.sendStatus(410); return null; }
+  const k = String(req.query.k || ''), r = [...s.recips.values()].find(r => r.status === 'approved' && r.key && safeEq(r.key, k));
+  if (!r) { res.sendStatus(403); return null; } return { s, r };
+}
+app.get('/api/s/:token/f/:fid', (req, res) => {
+  const a = authRecipient(req, res); if (!a) return;
+  const f = a.s.files.get(req.params.fid); if (!f || f.state !== 'ready') return res.sendStatus(404);
+  res.set({ 'Content-Disposition': cd(f.name), 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
+  res.on('finish', () => res.statusCode < 300 && send(a.s.sender, { t: 'prog', rid: a.r.rid, fid: f.id, name: f.name, pct: 100, speed: 0, mode: 'server', fdone: 1, ftotal: 1, done: true }));
+  res.sendFile(f.path, { dotfiles: 'allow' });
+});
+app.get('/api/s/:token/zip', (req, res) => {
+  const a = authRecipient(req, res); if (!a) return;
+  const list = String(req.query.ids || '').split(',').map(i => a.s.files.get(i)).filter(f => f && f.state === 'ready');
+  if (!list.length) return res.sendStatus(404);
+  res.set({ 'Content-Disposition': cd('Beam-files.zip'), 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
+  const z = archiver('zip', { store: true }), used = new Set(); z.on('error', () => res.destroy()); z.pipe(res);
+  list.forEach(f => { let nm = f.name, i = 1; while (used.has(nm)) nm = f.name.replace(/(\.[^.]*)?$/, ` (${i++})$1`); used.add(nm); z.file(f.path, { name: nm }); });
+  res.on('finish', () => send(a.s.sender, { t: 'prog', rid: a.r.rid, fid: 'zip', name: 'ZIP archive', pct: 100, speed: 0, mode: 'server', fdone: list.length, ftotal: list.length, done: true }));
+  z.finalize();
+});
+
+const ROOT = __dirname, send_ = (r, f, h = {}) => r.sendFile(path.join(ROOT, f), { headers: h, dotfiles: 'deny' });
+// Only these exact files are public. Source files (server.js, package.json, test/, node_modules/) are never served.
+const STATIC = new Set(['styles.css', 'app.js', 'theme.js', 'manifest.webmanifest']);
+app.get('/vendor/jsqr.js', (q, r) => r.sendFile(require.resolve('jsqr')));
+app.get('/sw.js', (q, r) => send_(r, 'sw.js', { 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' }));
+app.get('/icons/:f', (q, r) => /^[\w.-]+\.(png|svg)$/.test(q.params.f) ? send_(r, 'icons/' + q.params.f, { 'Cache-Control': 'public, max-age=86400' }) : r.sendStatus(404));
+app.get('/:f', (q, r, next) => STATIC.has(q.params.f) ? send_(r, q.params.f, { 'Cache-Control': 'no-cache' }) : next());
+app.get(['/', '/send', '/receive', '/r/:token'], (q, r) => send_(r, 'index.html', { 'Cache-Control': 'no-store' }));
+app.use((q, r) => r.status(404).send('Not found'));
+
+/* ---------- server + WebSocket ---------- */
+const tls = E.TLS_CERT && E.TLS_KEY && fs.existsSync(E.TLS_CERT) && fs.existsSync(E.TLS_KEY);
+const server = tls ? https.createServer({ cert: fs.readFileSync(E.TLS_CERT), key: fs.readFileSync(E.TLS_KEY) }, app) : http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024,
+  verifyClient: ({ origin, req }) => { if (!origin) return true; try { return new URL(origin).host === req.headers.host; } catch { return false; } } });
+wss.on('connection', (ws, req) => {
+  ws.alive = true; ws.on('pong', () => ws.alive = true); let msgs = 0; const rl = setInterval(() => msgs = 0, 1000);
+  ws.on('message', d => { if (++msgs > 200) return; let m; try { m = JSON.parse(d); } catch { return; } if (m && typeof m === 'object') try { onMessage(ws, req, m); } catch (e) { console.error(e); } });
+  ws.on('close', () => { clearInterval(rl); const c = ws.ctx; if (!c) return;
+    if (c.role === 'sender' && c.s.sender === ws) { c.s.sender = null; c.s.recips.forEach(r => send(r.ws, { t: 'sender-offline' })); }
+    if (c.role === 'recip') { const r = c.s.recips.get(c.rid); if (r && r.ws === ws) { r.ws = null; if (r.status === 'pending') c.s.recips.delete(r.rid); else r.status = 'left'; send(c.s.sender, { t: 'left', rid: c.rid }); } } });
+});
+setInterval(() => wss.clients.forEach(w => { if (!w.alive) return w.terminate(); w.alive = false; w.ping(); }), 30000).unref();
+
+if (require.main === module) server.listen(PORT, () => {
+  const proto = tls ? 'https' : 'http';
+  console.log(`\n  Beam running (${tls ? 'HTTPS' : 'HTTP'}) — session TTL ${TTL / 1000}s\n  Local:   ${proto}://localhost:${PORT}`);
+  for (const l of Object.values(os.networkInterfaces())) for (const a of l || []) if (a.family === 'IPv4' && !a.internal) console.log(`  Network: ${proto}://${a.address}:${PORT}   <- open this on your other devices`);
+  if (!tls) console.log('\n  Note: camera scanning / install / save-to-disk need HTTPS on other devices. See README (npm run cert).\n');
+});
+module.exports = { server, sessions };

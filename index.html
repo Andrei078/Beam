@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Beam — Send files. Anywhere. Instantly.</title>
+<meta name="description" content="Send files between any devices with a QR code, a 6-digit code or a link. Peer-to-peer first. No account. Nothing stored.">
+<meta name="theme-color" content="#5b5bf0">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Beam">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="hdr"><div class="wrap hdr-in">
+  <a href="/" data-link class="logo"><img src="/icons/icon.svg" alt="" width="28" height="28"><span>Beam</span></a>
+  <nav class="nav"><a href="/#features" data-link>Features</a><a href="/#how" data-link>How it works</a></nav>
+  <div class="hdr-act">
+    <button class="btn ghost sm" id="installBtn" hidden>Install</button>
+    <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings and device name"></button>
+    <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Switch theme"></button>
+  </div>
+</div></header>
+<main id="app" class="wrap"></main>
+<footer class="wrap foot"><span>Beam · No accounts · Nothing stored beyond 5 minutes</span><span id="footNote"></span></footer>
+<div id="toasts" aria-live="polite"></div>
+<dialog id="settingsDlg"><form method="dialog" class="dlg">
+  <h3>Settings</h3>
+  <label class="fld">Device name<input id="setName" maxlength="40" autocomplete="off"></label>
+  <label class="row-sw"><span><b>Auto Accept</b><small>Skip the approval prompt for devices you've trusted before. Off by default.</small></span><input type="checkbox" id="setAuto" class="sw"></label>
+  <label class="row-sw"><span><b>Privacy mode</b><small>Don't list my transfers under "Nearby devices". Share only by QR, code or link.</small></span><input type="checkbox" id="setPriv" class="sw"></label>
+  <div class="row gap"><button type="button" class="btn ghost sm" id="clrTrusted">Forget trusted devices</button><button type="button" class="btn ghost sm" id="clrHist">Clear history</button></div>
+  <button class="btn pri" value="ok">Done</button>
+</form></dialog>
+<dialog id="installDlg"><form method="dialog" class="dlg">
+  <h3>Install Beam</h3><div id="installBody"></div>
+  <p class="muted sm">PWA limits: transfers only run while Beam is open on screen. Browsers don't allow background transfers, and iOS may pause a page that's in the background or locked.</p>
+  <button class="btn pri" value="ok">Got it</button>
+</form></dialog>
+<script src="/app.js"></script>
+</body></html>
