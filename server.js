@@ -53,13 +53,19 @@ function newCode() {
 function expire(s, reason = 'expired') {
   if (!sessions.delete(s.sid)) return;
   byToken.delete(s.token); byCode.delete(s.code); clearTimeout(s.timer);
+  tombs.set(s.token, { reason, at: Date.now() }); tombs.set(s.sid, { reason, at: Date.now() }); codeTombs.set(s.code, { at: Date.now() });
+  log(`session ${s.sid.slice(0, 6)} ended (${reason}) — ${s.recips.size} recipient(s)`);
   const msg = { t: 'expired', reason };
   send(s.sender, msg); s.recips.forEach(r => { send(r.ws, msg); try { r.ws && r.ws.close(); } catch {} });
   try { s.sender && s.sender.close(); } catch {}
   fs.rm(s.dir, { recursive: true, force: true }, () => {});
 }
 setInterval(() => { const n = Date.now(); for (const s of [...sessions.values()]) if (s.expires <= n) expire(s); }, 2000).unref();
-const live = t => { const s = byToken.get(t); return s && s.expires > Date.now() ? s : null; };
+const live = t => { const s = byToken.get(String(t).toLowerCase()); return s && s.expires > Date.now() ? s : null; };
+// Tombstones let us tell "expired/cancelled" apart from "never existed here" (typo, restart, different server)
+const tombs = new Map(), codeTombs = new Map(), log = (...a) => console.log(new Date().toISOString().slice(11, 19), '[beam]', ...a);
+setInterval(() => { const old = Date.now() - 15 * 60000; for (const m of [tombs, codeTombs]) for (const [k, v] of m) if ((v.at ?? v) < old) m.delete(k); }, 60000).unref();
+const gone = k => tombs.get(String(k).toLowerCase()) || tombs.get(String(k));
 
 function createSession(ws, req, m) {
   if (!hit('mk:' + ipOf(req), 20, 600000)) throw new Error('Too many sessions created. Try again later.');
@@ -77,12 +83,13 @@ function createSession(ws, req, m) {
   if (total > MAX_SESSION) throw new Error('Total size exceeds the session limit.');
   fs.mkdirSync(dir, { mode: 0o700 });
   const s = {
-    sid, token: rnd(16), code: newCode(), skey: rnd(24), expires: Date.now() + TTL, dir, files, recips: new Map(),
+    sid, token: crypto.randomBytes(16).toString('hex'), code: newCode(), skey: rnd(24), expires: Date.now() + TTL, dir, files, recips: new Map(),
     name: clean(m.name, 40) || deviceType(req.headers['user-agent']), type: deviceType(req.headers['user-agent']),
     desc: clean(m.desc, 120), visible: m.visible !== false, net: netKey(ipOf(req)), did: clean(m.did, 64), sender: ws
   };
   s.timer = setTimeout(() => expire(s), TTL);
   sessions.set(sid, s); byToken.set(s.token, s); byCode.set(s.code, s);
+  log(`session ${sid.slice(0, 6)} created: code ${s.code}, ${files.size} file(s), expires in ${TTL / 1000}s`);
   ws.ctx = { s, role: 'sender' };
   return s;
 }
@@ -97,14 +104,14 @@ function onMessage(ws, req, m) {
     } catch (e) { send(ws, { t: 'error', msg: e.message }); } return;
   }
   if (m.t === 'resume' && !c) {
-    const s = sessions.get(String(m.sid)); if (!s || s.expires <= Date.now() || !safeEq(m.skey, s.skey)) return send(ws, { t: 'expired' });
+    const s = sessions.get(String(m.sid)); if (!s || s.expires <= Date.now() || !safeEq(m.skey, s.skey)) return send(ws, { t: 'expired', reason: s ? 'expired' : (gone(m.sid) ? gone(m.sid).reason : 'lost') });
     s.sender = ws; ws.ctx = { s, role: 'sender' };
     send(ws, { t: 'resumed', expires: s.expires, now: Date.now(), recips: [...s.recips.values()].map(r => ({ rid: r.rid, name: r.name, device: r.device, did: r.did, status: r.status })) });
     s.files.forEach(f => f.state === 'requested' && send(ws, { t: 'upload', fid: f.id })); return;
   }
   if (m.t === 'join' && !c) {
     if (!hit('jn:' + ipOf(req), 60, 60000)) return send(ws, { t: 'error', msg: 'Too many requests.' });
-    const s = live(String(m.token)); if (!s) return send(ws, { t: 'gone' });
+    const s = live(String(m.token)); if (!s) { const g = gone(m.token); log('join miss:', g ? g.reason : 'unknown token'); return send(ws, { t: 'gone', reason: g ? g.reason : 'unknown' }); }
     const old = m.resume && s.recips.get(String(m.resume.rid));
     if (old && old.key && safeEq(m.resume.key, old.key)) { old.ws = ws; old.status = 'approved'; ws.ctx = { s, role: 'recip', rid: old.rid }; send(ws, approvedPayload(s, old)); send(s.sender, { t: 'status', rid: old.rid, status: 'approved' }); return; }
     if (s.recips.size >= 20) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
@@ -154,6 +161,7 @@ app.use((req, res, next) => {
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); hit('api:' + ipOf(req), 600, 60000) ? next() : res.status(429).json({ error: 'rate_limited' }); });
 
 const isLocalHost = h => /^(localhost|127\.|\[::1\])/.test(h || '');
+app.get('/api/health', (q, r) => r.json({ ok: true, sessions: sessions.size, ttl: TTL / 1000, now: Date.now() }));
 app.get('/api/config', (req, res) => {
   const lan = [];
   if (isLocalHost(req.hostname)) for (const l of Object.values(os.networkInterfaces())) for (const a of l || []) if (a.family === 'IPv4' && !a.internal) lan.push(`${req.protocol}://${a.address}:${PORT}`);
@@ -164,12 +172,15 @@ app.get('/api/code/:code', (req, res) => {
   const ip = ipOf(req), fk = 'cf:' + ip, b = buckets.get(fk);
   if (b && b.r > Date.now() && b.c >= 10) return res.status(429).json({ error: 'locked' });   // brute-force lockout
   const s = /^\d{6}$/.test(req.params.code) && byCode.get(req.params.code);
-  if (!s || s.expires <= Date.now()) { hit(fk, 10, 600000); return res.status(404).json({ error: 'invalid' }); }
+  if (!s || s.expires <= Date.now()) { hit(fk, 10, 600000); const was = codeTombs.has(req.params.code) || (s && s.expires <= Date.now());
+    log('code lookup miss:', was ? 'expired' : 'not found'); return res.status(was ? 410 : 404).json({ error: was ? 'expired' : 'invalid' }); }
   res.json({ token: s.token });
 });
 
 app.get('/api/t/:token', (req, res) => {
-  const s = live(req.params.token); if (!s) return res.status(410).json({ error: 'expired' });
+  const s = live(req.params.token);
+  if (!s) { const g = gone(req.params.token) || (byToken.has(String(req.params.token).toLowerCase()) && { reason: 'expired' });
+    return g ? res.status(410).json({ error: 'expired', reason: g.reason }) : res.status(404).json({ error: 'unknown' }); }
   res.json({ device: s.name, expires: s.expires, now: Date.now() });
 });
 
@@ -242,6 +253,7 @@ const tls = E.TLS_CERT && E.TLS_KEY && fs.existsSync(E.TLS_CERT) && fs.existsSyn
 const server = tls ? https.createServer({ cert: fs.readFileSync(E.TLS_CERT), key: fs.readFileSync(E.TLS_KEY) }, app) : http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2 * 1024 * 1024,
   verifyClient: ({ origin, req }) => { if (!origin) return true; try { return new URL(origin).host === req.headers.host; } catch { return false; } } });
+wss.on('error', () => {});   // the HTTP server's own 'error' handler reports startup problems (e.g. port in use)
 wss.on('connection', (ws, req) => {
   ws.alive = true; ws.on('pong', () => ws.alive = true); let msgs = 0; const rl = setInterval(() => msgs = 0, 1000);
   ws.on('message', d => { if (++msgs > 200) return; let m; try { m = JSON.parse(d); } catch { return; } if (m && typeof m === 'object') try { onMessage(ws, req, m); } catch (e) { console.error(e); } });
@@ -251,8 +263,13 @@ wss.on('connection', (ws, req) => {
 });
 setInterval(() => wss.clients.forEach(w => { if (!w.alive) return w.terminate(); w.alive = false; w.ping(); }), 30000).unref();
 
+server.on('error', e => {
+  if (e.code === 'EADDRINUSE') console.error(`\n  ERROR: port ${PORT} is already in use — another Beam (or another program) is running on it.\n  Close that window/process first (sessions live in memory, so two copies would not see each other's codes),\n  or start this one on a different port, e.g.  PORT=3001 npm start   (Windows: set PORT=3001 && npm start)\n`);
+  else console.error(e);
+  process.exit(1);
+});
 if (require.main === module) server.listen(PORT, () => {
-  const proto = tls ? 'https' : 'http';
+  const proto = tls ? 'https' : 'http'; if (TTL !== 300000) console.log(`  WARNING: SESSION_TTL_SECONDS is set, sessions last ${TTL / 1000}s (not 5 minutes)`);
   console.log(`\n  Beam running (${tls ? 'HTTPS' : 'HTTP'}) — session TTL ${TTL / 1000}s\n  Local:   ${proto}://localhost:${PORT}`);
   for (const l of Object.values(os.networkInterfaces())) for (const a of l || []) if (a.family === 'IPv4' && !a.internal) console.log(`  Network: ${proto}://${a.address}:${PORT}   <- open this on your other devices`);
   if (!tls) console.log('\n  Note: camera scanning / install / save-to-disk need HTTPS on other devices. See README (npm run cert).\n');

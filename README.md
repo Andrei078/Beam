@@ -71,3 +71,12 @@ Node 18+.
 
 ## Tested in a real browser
 The project was verified with headless Chromium: two pages doing a real WebRTC transfer (byte-identical files, badge "Local network"), server fallback with WebRTC disabled, ZIP download, deny/kick/approve-and-trust, Privacy mode, Nearby listing, cancel/expiry pages, themes, manifest and service worker. Not verifiable in that environment: real phones, camera scanning, cross-network NAT traversal and iOS/Safari behavior — please test those on your devices.
+
+### "It says expired but it isn't" — what the messages now mean
+Beam reports the real reason; the server terminal also logs every event (`[beam] session … created / ended (expired|cancelled)`, `code lookup miss: expired|not found`, `join miss: …`).
+- **"Transfer expired"** — the 5 minutes really ended on the server (or "cancelled" if the sender cancelled).
+- **"Transfer not found" / "No transfer with that code on this server"** — the link/code doesn't exist *on the server you're connected to*: typo or a link cut off by a chat app, the **server was restarted** (restarts end all transfers), or sender and receiver opened **different servers/addresses** (e.g. `localhost` vs another host, or two copies running). Sessions live in one server's memory, so run exactly **one** instance (no serverless/multi-instance hosting).
+- **"Can't reach the Beam server"** — network problem, not expiry.
+- Sender's clock is never trusted: the page confirms with the server before showing "expired" and re-syncs its clock every 20 s. Check `http://<address>/api/health` to see the server's session count and TTL.
+- Links now use 32-character lowercase hex tokens (no `-`/`_` that chat apps reformat) and are case-insensitive.
+- **Run only one copy.** If you start Beam twice you'll get a "port already in use" error. Close the old window first: two copies don't share sessions, so a code created on one is "not found" on the other.

@@ -167,7 +167,7 @@ function viewSend() {
       case 'upload': upload(m.fid); break;
       case 'dl': notify('File downloaded', (st.recips.get(m.rid)?.name || 'Device') + ' · ' + m.name); break;
       case 'prog': { const r = st.recips.get(m.rid); if (!r) break; r.prog = m; if (m.done && m.fdone === m.ftotal) { r.finished = true; if (m.mode !== 'server') notify('Download complete', r.name); } if (m.failed) r.failed = true; drawR(); break; }
-      case 'expired': end(m.reason === 'cancelled' ? 'cancelled' : 'expired'); break;
+      case 'expired': end(m.reason === 'cancelled' ? 'cancelled' : m.reason === 'lost' ? 'lost' : 'expired'); break;
     }
   }
   function approve(rid, trust) { const r = st.recips.get(rid); if (!r) return; st.ws.send({ t: 'approve', rid }); r.status = 'connected';
@@ -213,8 +213,17 @@ function viewSend() {
     <div class="card" style="margin-top:16px"><div class="row between"><h3 style="margin:0">Recipients</h3><span class="muted sm">${st.files.length} file${st.files.length > 1 ? 's' : ''} · ${fmtB(total())}</span></div><div id="rc"></div></div>
     <p class="muted sm" style="margin-top:14px">Direct transfers stream from this page, so keep it open. If a direct connection isn't possible, files are relayed through a temporary server copy that is deleted when the session ends. The server ends the session at 5:00 even if you close this tab.</p>`;
     $('#lk').onfocus = e => e.target.select(); $('#cc').onclick = () => copy(code, 'Code copied'); $('#cl').onclick = () => copy(link, 'Link copied'); $('#cx').onclick = () => { st.ws.send({ t: 'cancel' }); };
-    const T = () => { const left = (st.sess.expires - Date.now() - st.off) / 1000, e = $('#cd'); if (!e) return; e.textContent = fmtT(left); e.classList.toggle('low', left < 30); $('#cb').style.width = Math.max(0, left * 1000 / S.cfg.ttl * 100) + '%'; if (left <= -3 && !st.ended) end('expired'); };
+    const T = () => { const left = (st.sess.expires - Date.now() - st.off) / 1000, e = $('#cd'); if (!e) return; e.textContent = fmtT(left); e.classList.toggle('low', left < 30); $('#cb').style.width = Math.max(0, left * 1000 / S.cfg.ttl * 100) + '%'; if (left <= -2) verify(); };
     st.tick = setInterval(T, 250); T(); drawR();
+    st.sync = setInterval(verify, 20000);
+  }
+  // The server is the only authority on expiry: confirm with it, and re-sync our clock from it.
+  async function verify() {
+    if (st.ended || st.verifying || !st.sess) return; st.verifying = true;
+    try { const r = await fetch('/api/t/' + st.sess.token);
+      if (r.ok) { const j = await r.json(); st.off = j.now - Date.now(); st.sess.expires = j.expires; }
+      else if (r.status === 410 || r.status === 404) end(r.status === 404 ? 'lost' : ((await r.json().catch(() => ({}))).reason === 'cancelled' ? 'cancelled' : 'expired')); }
+    catch {} st.verifying = false;
   }
   function drawR() {
     const box = $('#rc'); if (!box) return; const rs = [...st.recips.values()];
@@ -229,11 +238,11 @@ function viewSend() {
     $$('[data-k]', box).forEach(b => b.onclick = () => { st.ws.send({ t: 'kick', rid: b.dataset.k }); st.recips.delete(b.dataset.k); st.pcs.get(b.dataset.k)?.close(); drawR(); });
   }
   function end(why) {
-    if (st.ended) return; st.ended = true; clearInterval(st.tick); st.ws && st.ws.close(); st.pcs.forEach(p => p.close());
-    app.innerHTML = `<div class="card center" style="margin-top:60px;padding:48px 24px"><div class="big-ic">${ic(why === 'cancelled' ? 'x' : 'clock', 'xl')}</div><h2 style="margin:0 0 6px">${why === 'cancelled' ? 'Transfer cancelled' : 'Transfer expired'}</h2><p class="muted">The code, QR code and link no longer work, and any temporary files were deleted.</p><a class="btn pri" href="/send" data-link>Send more files</a></div>`;
+    if (st.ended) return; st.ended = true; clearInterval(st.tick); clearInterval(st.sync); st.ws && st.ws.close(); st.pcs.forEach(p => p.close());
+    app.innerHTML = `<div class="card center" style="margin-top:60px;padding:48px 24px"><div class="big-ic">${ic(why === 'expired' ? 'clock' : why === 'lost' ? 'alert' : 'x', 'xl')}</div><h2 style="margin:0 0 6px">${why === 'cancelled' ? 'Transfer cancelled' : why === 'lost' ? 'Transfer lost' : 'Transfer expired'}</h2><p class="muted">${why === 'lost' ? 'The server no longer knows this transfer — it was probably restarted. Start a new one.' : 'The code, QR code and link no longer work, and any temporary files were deleted.'}</p><a class="btn pri" href="/send" data-link>Send more files</a></div>`;
   }
   pick();
-  return () => { clearInterval(st.tick); st.ws && st.ws.close(); st.pcs.forEach(p => p.close()); };
+  return () => { clearInterval(st.tick); clearInterval(st.sync); st.ws && st.ws.close(); st.pcs.forEach(p => p.close()); };
 }
 
 /* ================= receive ================= */
@@ -251,8 +260,8 @@ function viewReceive() {
   async function lookup(code) {
     $('#cerr').textContent = ''; cbs.classList.remove('bad');
     try { const r = await fetch('/api/code/' + code); if (r.ok) return go('/r/' + (await r.json()).token);
-      $('#cerr').textContent = r.status === 429 ? 'Too many wrong attempts. Please wait a few minutes.' : 'That code is invalid or has expired.';
-    } catch { $('#cerr').textContent = 'Could not reach the server. Check your connection.'; }
+      $('#cerr').textContent = r.status === 429 ? 'Too many wrong attempts. Please wait a few minutes.' : r.status === 410 ? 'That code has expired. Codes last 5 minutes — ask the sender for a new one.' : r.status === 404 ? 'No transfer with that code on this server. Check the digits.' : 'The server returned an error (' + r.status + '). Try again.';
+    } catch (e) { console.error('code lookup failed:', e); $('#cerr').textContent = 'Could not reach the Beam server. Check your connection and the address.'; }
     cbs.classList.add('bad'); setTimeout(() => { boxes.forEach(b => b.value = ''); boxes[0].focus(); }, 400);
   }
   const check = () => { const c = boxes.map(b => b.value).join(''); if (c.length === 6) lookup(c); };
@@ -288,23 +297,29 @@ function viewReceive() {
 }
 
 /* ================= download (recipient) ================= */
-function expiredView() {
-  app.innerHTML = `<div class="card center" style="margin-top:60px;padding:48px 24px"><div class="big-ic">${ic('clock', 'xl')}</div><h2 style="margin:0 0 6px">This transfer has expired</h2><p class="muted">Transfers last 5 minutes and then disappear. Ask the sender to create a new one.</p><div class="row gap" style="justify-content:center"><a class="btn pri" href="/receive" data-link>Enter another code</a><a class="btn" href="/" data-link>Home</a></div></div>`;
-}
+const statusView = (icon, title, text, retry) => { app.innerHTML = `<div class="card center" style="margin-top:60px;padding:48px 24px"><div class="big-ic">${ic(icon, 'xl')}</div><h2 style="margin:0 0 6px">${title}</h2><p class="muted" style="max-width:520px;margin:0 auto 18px">${text}</p><div class="row gap wrapf" style="justify-content:center">${retry ? '<button class="btn pri" id="retry">Try again</button>' : ''}<a class="btn ${retry ? '' : 'pri'}" href="/receive" data-link>Enter a code</a><a class="btn" href="/" data-link>Home</a></div></div>`; $('#retry') && ($('#retry').onclick = () => route()); };
+const expiredView = reason => reason === 'cancelled' ? statusView('x', 'The sender cancelled this transfer', 'Ask them to start a new one.')
+  : statusView('clock', 'This transfer has expired', 'Transfers last 5 minutes and then disappear. Ask the sender to create a new one.');
+const notFoundView = () => statusView('alert', 'Transfer not found', 'This link or code doesn’t match an active transfer on <b>this server</b>. Check that you’re using the same address as the sender, that the link wasn’t cut off when pasted, and that the Beam server wasn’t restarted (restarting ends all transfers).');
 function viewDownload(token) {
   const st = { ws: null, files: [], sel: new Set(), key: null, rid: null, exp: 0, off: 0, pc: null, dc: null, p2p: 'idle', waits: new Map(), busy: false, ended: false, peer: '' };
   const BLOB_MAX = (isMobile ? 150 : 400) * 1048576;
   const saved = (() => { try { return JSON.parse(sessionStorage.getItem('rj:' + token)); } catch { return null; } })();
   const mode = () => st.p2p === 'open' ? st.mode || 'direct' : st.p2p === 'failed' ? 'server' : 'connecting';
   app.innerHTML = `<div class="card center" style="margin-top:60px;padding:40px">Connecting…</div>`;
-  fetch('/api/t/' + token).then(r => r.ok ? r.json() : Promise.reject()).then(info => { st.exp = info.expires; st.off = info.now - Date.now(); st.peer = info.device; connect(); }).catch(() => expiredView());
+  fetch('/api/t/' + token).then(async r => {
+    if (r.ok) { const info = await r.json(); st.exp = info.expires; st.off = info.now - Date.now(); st.peer = info.device; return connect(); }
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 410) return expiredView(j.reason); if (r.status === 404) return notFoundView();
+    statusView('alert', 'The server had a problem', 'It returned error ' + r.status + '. Try again in a moment.', true);
+  }).catch(e => { console.error(e); statusView('alert', 'Can’t reach the Beam server', 'Check your connection and that the address matches the sender’s. (' + esc(e.message || e) + ')', true); });
   function connect() {
     st.ws = openWS(onMsg, () => st.ws.send({ t: 'join', token, name: devName(), did, resume: saved }), () => {});
     st.tick = setInterval(() => { const e = $('#cd'); if (e) e.textContent = fmtT((st.exp - Date.now() - st.off) / 1000); }, 500);
   }
   function onMsg(m) {
     switch (m.t) {
-      case 'gone': case 'expired': end(); break;
+      case 'gone': case 'expired': end(false, m.t === 'gone' && m.reason === 'unknown' ? 'unknown' : m.reason); break;
       case 'pending': st.exp = m.expires; st.off = m.now - Date.now(); st.peer = m.device;
         app.innerHTML = `<div class="card center" style="margin-top:60px;padding:44px 24px"><div class="big-ic">${ic('lock', 'xl')}</div><h2 style="margin:0 0 6px">Waiting for approval</h2><p class="muted">Ask <b>${esc(m.device)}</b> to approve this device. Session ends in <b id="cd">${fmtT((st.exp - Date.now() - st.off) / 1000)}</b>.</p></div>`; break;
       case 'approved': st.key = m.key; st.rid = m.rid; st.files = m.files; st.peer = m.device; st.desc = m.desc; st.exp = m.expires; st.off = m.now - Date.now();
@@ -319,7 +334,7 @@ function viewDownload(token) {
       case 'error': toast(m.msg, 'err'); break;
     }
   }
-  function end(kicked) { if (st.ended) return; st.ended = true; clearInterval(st.tick); st.ws && st.ws.close(); st.pc && st.pc.close(); if (kicked) app.innerHTML = `<div class="card center" style="margin-top:60px;padding:44px 24px"><h2>Disconnected</h2><a class="btn pri" href="/receive" data-link>Back</a></div>`; else expiredView(); }
+  function end(kicked, reason) { if (st.ended) return; st.ended = true; clearInterval(st.tick); st.ws && st.ws.close(); st.pc && st.pc.close(); if (kicked) app.innerHTML = `<div class="card center" style="margin-top:60px;padding:44px 24px"><h2>Disconnected</h2><a class="btn pri" href="/receive" data-link>Back</a></div>`; else if (reason === 'unknown') notFoundView(); else expiredView(reason); }
   /* --- WebRTC --- */
   async function pathType(pc) {
     try { const stats = await pc.getStats(); let pair; stats.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
