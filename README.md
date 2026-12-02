@@ -80,3 +80,6 @@ Beam reports the real reason; the server terminal also logs every event (`[beam]
 - Sender's clock is never trusted: the page confirms with the server before showing "expired" and re-syncs its clock every 20 s. Check `http://<address>/api/health` to see the server's session count and TTL.
 - Links now use 32-character lowercase hex tokens (no `-`/`_` that chat apps reformat) and are case-insensitive.
 - **Run only one copy.** If you start Beam twice you'll get a "port already in use" error. Close the old window first: two copies don't share sessions, so a code created on one is "not found" on the other.
+
+### Nearby / code not working between two devices?
+Open **Settings (slider icon) → Check connection** on *both* devices. It reports whether the server is reachable, whether live connections (WebSocket) work, what address the server sees for that device, and how many transfers are visible under Nearby. Both devices must show the **same server address** and `→ local network` (or the same public IP). Typical causes: phone on mobile data instead of the PC's Wi-Fi, a Wi-Fi "guest/AP isolation" mode, a VPN, or opening different addresses/copies of Beam. Nearby is a convenience; a code or QR always works as long as both devices reach the same server.

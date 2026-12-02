@@ -27,8 +27,15 @@ const sessions = new Map(), byToken = new Map(), byCode = new Map();
 
 /* ---------- helpers ---------- */
 const ipOf = req => ((TRUST && req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-const isPriv = ip => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1$|f[cd]|fe80)/i.test(ip);
-const netKey = ip => isPriv(ip) ? 'lan' : ip;   // public IP (same NAT) or "private LAN" when the server itself runs on a LAN
+const isPriv = ip => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.1[89]\.|::1$|f[cd]|fe80)/i.test(ip);
+const myAddrs = () => { const a = []; for (const l of Object.values(os.networkInterfaces())) for (const i of l || []) if (!i.internal && i.family === 'IPv4') a.push(i.address); return a; };
+// "Same network" heuristic: private/loopback addresses, the server's own addresses, or the server's own /24 => 'lan';
+// otherwise the public IP (IPv6: its /64) so devices behind one NAT/router match each other.
+function netKey(ip) {
+  const p3 = x => x.split('.').slice(0, 3).join('.');
+  if (isPriv(ip) || (!TRUST && ip.includes('.') && myAddrs().some(a => a === ip || p3(a) === p3(ip)))) return 'lan';
+  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+}
 function deviceType(ua = '') {
   if (/iPhone/.test(ua)) return 'iPhone'; if (/iPad/.test(ua)) return 'iPad';
   if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android Phone' : 'Android Tablet';
@@ -89,7 +96,7 @@ function createSession(ws, req, m) {
   };
   s.timer = setTimeout(() => expire(s), TTL);
   sessions.set(sid, s); byToken.set(s.token, s); byCode.set(s.code, s);
-  log(`session ${sid.slice(0, 6)} created: code ${s.code}, ${files.size} file(s), expires in ${TTL / 1000}s`);
+  log(`session ${sid.slice(0, 6)} created by ${s.type} @ ${ipOf(req)} (net ${s.net}): code ${s.code}, ${files.size} file(s), ${s.visible ? 'visible' : 'private'}, expires in ${TTL / 1000}s`);
   ws.ctx = { s, role: 'sender' };
   return s;
 }
@@ -161,6 +168,12 @@ app.use((req, res, next) => {
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); hit('api:' + ipOf(req), 600, 60000) ? next() : res.status(429).json({ error: 'rate_limited' }); });
 
 const isLocalHost = h => /^(localhost|127\.|\[::1\])/.test(h || '');
+// Connection check used by Settings → "Check connection": shows what the server sees for THIS device (no codes/tokens exposed)
+app.get('/api/diag', (req, res) => {
+  const ip = ipOf(req), k = netKey(ip), n = Date.now(), all = [...sessions.values()].filter(s => s.expires > n);
+  res.json({ now: n, ttl: TTL / 1000, proto: req.protocol, host: req.headers.host, yourIp: ip, yourNetwork: k === 'lan' ? 'local network' : k, activeTransfers: all.length,
+    visibleOnYourNetwork: all.filter(s => s.visible && s.net === k).length, hiddenOrElsewhere: all.filter(s => !(s.visible && s.net === k)).length, serverAddresses: isPriv(ip) ? myAddrs() : [] });
+});
 app.get('/api/health', (q, r) => r.json({ ok: true, sessions: sessions.size, ttl: TTL / 1000, now: Date.now() }));
 app.get('/api/config', (req, res) => {
   const lan = [];
@@ -173,7 +186,7 @@ app.get('/api/code/:code', (req, res) => {
   if (b && b.r > Date.now() && b.c >= 10) return res.status(429).json({ error: 'locked' });   // brute-force lockout
   const s = /^\d{6}$/.test(req.params.code) && byCode.get(req.params.code);
   if (!s || s.expires <= Date.now()) { hit(fk, 10, 600000); const was = codeTombs.has(req.params.code) || (s && s.expires <= Date.now());
-    log('code lookup miss:', was ? 'expired' : 'not found'); return res.status(was ? 410 : 404).json({ error: was ? 'expired' : 'invalid' }); }
+    log(`code lookup miss from ${ip}:`, was ? 'expired' : 'not found'); return res.status(was ? 410 : 404).json({ error: was ? 'expired' : 'invalid' }); }
   res.json({ token: s.token });
 });
 
@@ -263,6 +276,8 @@ wss.on('connection', (ws, req) => {
 });
 setInterval(() => wss.clients.forEach(w => { if (!w.alive) return w.terminate(); w.alive = false; w.ping(); }), 30000).unref();
 
+process.on('uncaughtException', e => log('uncaught error (server kept running):', e && e.stack || e));
+process.on('unhandledRejection', e => log('unhandled rejection (server kept running):', e && e.stack || e));
 server.on('error', e => {
   if (e.code === 'EADDRINUSE') console.error(`\n  ERROR: port ${PORT} is already in use — another Beam (or another program) is running on it.\n  Close that window/process first (sessions live in memory, so two copies would not see each other's codes),\n  or start this one on a different port, e.g.  PORT=3001 npm start   (Windows: set PORT=3001 && npm start)\n`);
   else console.error(e);

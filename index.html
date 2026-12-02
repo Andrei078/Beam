@@ -34,6 +34,7 @@
   <label class="fld">Device name<input id="setName" maxlength="40" autocomplete="off"></label>
   <label class="row-sw"><span><b>Auto Accept</b><small>Skip the approval prompt for devices you've trusted before. Off by default.</small></span><input type="checkbox" id="setAuto" class="sw"></label>
   <label class="row-sw"><span><b>Privacy mode</b><small>Don't list my transfers under "Nearby devices". Share only by QR, code or link.</small></span><input type="checkbox" id="setPriv" class="sw"></label>
+  <button type="button" class="btn sm" id="diagBtn">Check connection</button><pre id="diagOut" class="muted sm" style="white-space:pre-wrap;margin:0" hidden></pre>
   <div class="row gap"><button type="button" class="btn ghost sm" id="clrTrusted">Forget trusted devices</button><button type="button" class="btn ghost sm" id="clrHist">Clear history</button></div>
   <button class="btn pri" value="ok">Done</button>
 </form></dialog>

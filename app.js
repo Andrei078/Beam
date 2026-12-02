@@ -426,7 +426,18 @@ themeBtn.onclick = () => { const t = document.documentElement.dataset.theme === 
 $('#settingsBtn').innerHTML = ic('gear');
 const sd = $('#settingsDlg');
 $('#settingsBtn').onclick = () => { $('#setName').value = devName(); $('#setAuto').checked = store.get('auto', false); $('#setPriv').checked = store.get('priv', false); sd.showModal(); };
-sd.addEventListener('close', () => { store.set('dname', $('#setName').value.trim().slice(0, 40) || guessDevice()); store.set('auto', $('#setAuto').checked); store.set('priv', $('#setPriv').checked); });
+const saveSettings = () => { store.set('dname', $('#setName').value.trim().slice(0, 40) || guessDevice()); store.set('auto', $('#setAuto').checked); store.set('priv', $('#setPriv').checked); };
+sd.addEventListener('close', saveSettings); ['setName', 'setAuto', 'setPriv'].forEach(id => { $('#' + id).addEventListener('change', saveSettings); $('#' + id).addEventListener('input', saveSettings); });
+$('#diagBtn').onclick = async () => {
+  const out = $('#diagOut'); out.hidden = false; out.textContent = 'Checking…'; const L = [];
+  try { const d = await (await fetch('/api/diag')).json(); L.push('✓ Server reachable (' + d.proto + ', ' + d.host + ')', '  Session length: ' + d.ttl + ' s', '  Server sees this device as: ' + d.yourIp + ' → ' + d.yourNetwork,
+      '  Active transfers: ' + d.activeTransfers + ' (visible to this device under Nearby: ' + d.visibleOnYourNetwork + ')'); }
+  catch (e) { L.push('✗ Server NOT reachable: ' + (e.message || e)); }
+  await new Promise(res => { let done = false; const fin = m => { if (!done) { done = true; L.push(m); res(); } }; try { const w = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    w.onopen = () => { fin('✓ Live connection (WebSocket) works'); w.close(); }; w.onerror = () => fin('✗ Live connection (WebSocket) FAILED — on HTTPS with a self-signed certificate some phones block it'); setTimeout(() => fin('✗ WebSocket timed out'), 5000); } catch (e) { fin('✗ WebSocket error: ' + e.message); } });
+  L.push(window.RTCPeerConnection ? '✓ WebRTC available' : '✗ WebRTC not available (server relay will be used)', isSecureContext ? '✓ Secure context (HTTPS/localhost): camera, install, save-to-disk available' : '• Not HTTPS: camera scanning and install are unavailable', '  Page address: ' + location.origin);
+  out.textContent = L.join('\n');
+};
 $('#clrTrusted').onclick = () => { store.set('trusted', []); toast('Trusted devices cleared'); };
 $('#clrHist').onclick = () => { store.set('hist', []); toast('History cleared'); if (location.pathname === '/') route(); };
 let deferred; const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
