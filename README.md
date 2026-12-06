@@ -44,6 +44,25 @@ Node 18+.
 | `STUN_URLS` | Google STUN | comma list; empty = LAN-only, no third party |
 | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | – | optional TURN for strict NATs |
 
+## What's included (v2)
+- **Romanian + English UI** (auto-detected from the browser, switch with RO/EN in the header; remembered).
+- **Text & link sharing** (Send → *Text or link*): the recipient gets a copy button and, for links, an "Open link" button (`noopener`).
+- **PIN** (optional, 4–8 digits): verified server-side (scrypt), 5 tries / 10 min / IP; file names stay hidden until the PIN is right.
+- **End-to-end encrypted relay** (optional): AES-GCM in the browser, 256 KB frames, key only in the `#fragment` of the link/QR (never sent to the server). Needs **HTTPS or localhost for both ends** (WebCrypto), so the option is disabled when the shared link would be plain `http://192.168…`. Recipients who join by code/Nearby (no key) can still use direct transfers; the relay tells them to open the link. ZIP is not available for encrypted transfers.
+- **Approval bar** pinned at the top (works on phones), vibration + sound, *tap twice to cancel*, "auto-approve this session", automatic reconnect when the tab returns, screen wake-lock while sending (HTTPS only).
+- **+5 minutes** button (server-enforced, max 5 extensions = 30 min total). The default stays exactly 5:00.
+- **Resume**: if a direct transfer is cut, the receiver reconnects and continues from the received byte (up to 2 attempts), otherwise falls back to the relay.
+- **Preview gallery** for images, video, audio and PDFs (≤ 50 MB, fetched on demand), swipe/arrow/Esc; **Save to Photos** via the system share sheet (iOS/Android; two taps the first time).
+- **Android "Share to Beam"**: once the PWA is installed from an **HTTPS** origin, Beam appears in Android's Share menu (files, text, links). iOS Safari has no share-target API.
+- **My devices**: "Approve & trust" lists devices in Settings (removable); with *Auto Accept* on they skip the prompt.
+- **Completion summary** (files, size, time, average speed), sound/vibration, confetti; animated background, radar, countdown ring, ripple/spotlight effects. All motion is disabled for `prefers-reduced-motion`.
+
+### HTTPS is needed for
+camera scanning, PWA install & share target, end-to-end encryption, screen wake-lock and stream-to-disk. Use `npm run cert` (self-signed) on a LAN, or any real certificate in production.
+
+### Honest limits
+Larger DataChannel chunks (up to 256 KB) are used; parallel channels were not added (they share one SCTP association, so they rarely help). PDF/video preview depends on the browser's built-in viewer. E2E relay downloads are held in memory (≈150 MB mobile / 400 MB desktop). Transfers still need the page open; nothing was verified on physical iOS/Android hardware (see Tests).
+
 ## Architecture
 - **Server (`server.js`)**: Express + `ws`. In-memory sessions (single instance; multi-instance needs Redis + sticky WebSockets). A `setTimeout` per session plus a 2 s sweeper expire sessions, notify clients, close sockets and delete temp files even if the sender closed the tab.
 - **Codes/links**: 6-digit code from `crypto.randomInt`, unique among live sessions; link = 128-bit random token (`/r/<token>`); QR encodes the link. 10 wrong codes / 10 min / IP → 429.
@@ -83,3 +102,6 @@ Beam reports the real reason; the server terminal also logs every event (`[beam]
 
 ### Nearby / code not working between two devices?
 Open **Settings (slider icon) → Check connection** on *both* devices. It reports whether the server is reachable, whether live connections (WebSocket) work, what address the server sees for that device, and how many transfers are visible under Nearby. Both devices must show the **same server address** and `→ local network` (or the same public IP). Typical causes: phone on mobile data instead of the PC's Wi-Fi, a Wi-Fi "guest/AP isolation" mode, a VPN, or opening different addresses/copies of Beam. Nearby is a convenience; a code or QR always works as long as both devices reach the same server.
+
+## Tests
+`npm test` runs the backend integration test. The UI was verified with a real headless Chromium (two or more browser profiles per scenario): WebRTC and relay transfers, resume after a cut connection, E2E (including inspecting the stored file for ciphertext), PIN lockout, text/link, share target (service-worker POST), previews/Save-to-Photos (stubbed share sheet), trusted devices, reconnect, extend cap, RO/EN, reduced motion. Camera scanning, real phones and iOS Safari are **not** covered.

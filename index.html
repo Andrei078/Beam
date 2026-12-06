@@ -19,29 +19,37 @@
 <body>
 <header class="hdr"><div class="wrap hdr-in">
   <a href="/" data-link class="logo"><img src="/icons/icon.svg" alt="" width="28" height="28"><span>Beam</span></a>
-  <nav class="nav"><a href="/#features" data-link>Features</a><a href="/#how" data-link>How it works</a></nav>
+  <nav class="nav"><a href="/#features" data-link data-i18n="Features">Features</a><a href="/#how" data-link data-i18n="How it works">How it works</a></nav>
   <div class="hdr-act">
-    <button class="btn ghost sm" id="installBtn" hidden>Install</button>
-    <button class="icon-btn" id="settingsBtn" aria-label="Settings" title="Settings and device name"></button>
-    <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Switch theme"></button>
+    <div class="lang" role="group" aria-label="Language"><button data-l="ro">RO</button><button data-l="en">EN</button></div>
+    <button class="btn ghost sm" id="installBtn" hidden data-i18n="Install">Install</button>
+    <button class="icon-btn" id="settingsBtn" aria-label="Settings" data-i18n-title="Settings"></button>
+    <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" data-i18n-title="Switch theme"></button>
   </div>
 </div></header>
 <main id="app" class="wrap"></main>
-<footer class="wrap foot"><span>Beam · No accounts · Nothing stored beyond 5 minutes</span><span id="footNote"></span></footer>
+<footer class="wrap foot"><span data-i18n="Beam · No accounts · Nothing stored beyond 5 minutes">Beam · No accounts · Nothing stored beyond 5 minutes</span><span id="footNote"></span></footer>
 <div id="toasts" aria-live="polite"></div>
 <dialog id="settingsDlg"><form method="dialog" class="dlg">
-  <h3>Settings</h3>
-  <label class="fld">Device name<input id="setName" maxlength="40" autocomplete="off"></label>
-  <label class="row-sw"><span><b>Auto Accept</b><small>Skip the approval prompt for devices you've trusted before. Off by default.</small></span><input type="checkbox" id="setAuto" class="sw"></label>
-  <label class="row-sw"><span><b>Privacy mode</b><small>Don't list my transfers under "Nearby devices". Share only by QR, code or link.</small></span><input type="checkbox" id="setPriv" class="sw"></label>
-  <button type="button" class="btn sm" id="diagBtn">Check connection</button><pre id="diagOut" class="muted sm" style="white-space:pre-wrap;margin:0" hidden></pre>
-  <div class="row gap"><button type="button" class="btn ghost sm" id="clrTrusted">Forget trusted devices</button><button type="button" class="btn ghost sm" id="clrHist">Clear history</button></div>
-  <button class="btn pri" value="ok">Done</button>
+  <h3 data-i18n="Settings">Settings</h3>
+  <label class="fld"><span data-i18n="Device name">Device name</span><input id="setName" maxlength="40" autocomplete="off"></label>
+  <label class="row-sw"><span><b data-i18n="Auto Accept">Auto Accept</b><small data-i18n="Skip the approval prompt for devices you've trusted before. Off by default.">Skip the approval prompt for devices you've trusted before. Off by default.</small></span><input type="checkbox" id="setAuto" class="sw"></label>
+  <label class="row-sw"><span><b data-i18n="Privacy mode">Privacy mode</b><small data-i18n="Don't list my transfers under &quot;Nearby devices&quot;. Share only by QR, code or link.">Don't list my transfers under "Nearby devices". Share only by QR, code or link.</small></span><input type="checkbox" id="setPriv" class="sw"></label>
+  <label class="row-sw"><span><b data-i18n="Sound and vibration">Sound and vibration</b><small data-i18n="Play a short sound when a device connects or a transfer completes.">Play a short sound when a device connects or a transfer completes.</small></span><input type="checkbox" id="setSound" class="sw"></label>
+  <div><b class="sm" data-i18n="My devices (trusted)">My devices (trusted)</b><div id="trustedList"></div></div>
+  <button type="button" class="btn sm" id="diagBtn" data-i18n="Check connection">Check connection</button><pre id="diagOut" class="muted sm" style="white-space:pre-wrap;margin:0" hidden></pre>
+  <div class="row gap"><button type="button" class="btn ghost sm" id="clrTrusted" data-i18n="Forget trusted devices">Forget trusted devices</button><button type="button" class="btn ghost sm" id="clrHist" data-i18n="Clear history">Clear history</button></div>
+  <button class="btn pri" value="ok" data-i18n="Done">Done</button>
 </form></dialog>
 <dialog id="installDlg"><form method="dialog" class="dlg">
-  <h3>Install Beam</h3><div id="installBody"></div>
-  <p class="muted sm">PWA limits: transfers only run while Beam is open on screen. Browsers don't allow background transfers, and iOS may pause a page that's in the background or locked.</p>
-  <button class="btn pri" value="ok">Got it</button>
+  <h3 data-i18n="Install Beam">Install Beam</h3><div id="installBody"></div>
+  <p class="muted sm" data-i18n="PWA limits: transfers only run while Beam is open on screen. Browsers don't allow background transfers, and iOS may pause a page that's in the background or locked.">PWA limits: transfers only run while Beam is open on screen. Browsers don't allow background transfers, and iOS may pause a page that's in the background or locked.</p>
+  <button class="btn pri" value="ok" data-i18n="Got it">Got it</button>
 </form></dialog>
+<script src="/i18n.js"></script>
+<script src="/core.js"></script>
+<script src="/send.js"></script>
+<script src="/receive.js"></script>
+<script src="/download.js"></script>
 <script src="/app.js"></script>
 </body></html>

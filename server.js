@@ -76,7 +76,10 @@ const gone = k => tombs.get(String(k).toLowerCase()) || tombs.get(String(k));
 
 function createSession(ws, req, m) {
   if (!hit('mk:' + ipOf(req), 20, 600000)) throw new Error('Too many sessions created. Try again later.');
-  if (!Array.isArray(m.files) || !m.files.length || m.files.length > MAX_FILES) throw new Error(`Select 1–${MAX_FILES} files.`);
+  const text = typeof m.text === 'string' ? m.text.replace(/\u0000/g, '').slice(0, 20000) : '';
+  if (!Array.isArray(m.files)) m.files = [];
+  if ((!m.files.length && !text.trim()) || m.files.length > MAX_FILES) throw new Error(`Select 1–${MAX_FILES} files.`);
+  const pin = String(m.pin || ''); if (pin && !/^\d{4,8}$/.test(pin)) throw new Error('PIN must be 4–8 digits.');
   const sid = rnd(12), dir = path.join(TMP, sid), files = new Map(); let total = 0;
   m.files.forEach(f => {
     const size = Number(f.size);
@@ -91,9 +94,12 @@ function createSession(ws, req, m) {
   fs.mkdirSync(dir, { mode: 0o700 });
   const s = {
     sid, token: crypto.randomBytes(16).toString('hex'), code: newCode(), skey: rnd(24), expires: Date.now() + TTL, dir, files, recips: new Map(),
+    text, e2e: !!m.e2e, created: Date.now(), maxExp: Date.now() + 30 * 60000,
+    pinSalt: pin ? rnd(8) : '', pinHash: '',
     name: clean(m.name, 40) || deviceType(req.headers['user-agent']), type: deviceType(req.headers['user-agent']),
     desc: clean(m.desc, 120), visible: m.visible !== false, net: netKey(ipOf(req)), did: clean(m.did, 64), sender: ws
   };
+  if (pin) s.pinHash = crypto.scryptSync(pin, s.pinSalt, 32).toString('base64url');
   s.timer = setTimeout(() => expire(s), TTL);
   sessions.set(sid, s); byToken.set(s.token, s); byCode.set(s.code, s);
   log(`session ${sid.slice(0, 6)} created by ${s.type} @ ${ipOf(req)} (net ${s.net}): code ${s.code}, ${files.size} file(s), ${s.visible ? 'visible' : 'private'}, expires in ${TTL / 1000}s`);
@@ -101,7 +107,7 @@ function createSession(ws, req, m) {
   return s;
 }
 
-function approvedPayload(s, r) { return { t: 'approved', rid: r.rid, key: r.key, files: [...s.files.values()].map(pub), device: s.name, desc: s.desc, expires: s.expires, now: Date.now() }; }
+function approvedPayload(s, r) { return { t: 'approved', rid: r.rid, key: r.key, files: [...s.files.values()].map(pub), text: s.text, e2e: s.e2e, device: s.name, desc: s.desc, expires: s.expires, now: Date.now() }; }
 
 function onMessage(ws, req, m) {
   const c = ws.ctx;
@@ -121,6 +127,11 @@ function onMessage(ws, req, m) {
     const s = live(String(m.token)); if (!s) { const g = gone(m.token); log('join miss:', g ? g.reason : 'unknown token'); return send(ws, { t: 'gone', reason: g ? g.reason : 'unknown' }); }
     const old = m.resume && s.recips.get(String(m.resume.rid));
     if (old && old.key && safeEq(m.resume.key, old.key)) { old.ws = ws; old.status = 'approved'; ws.ctx = { s, role: 'recip', rid: old.rid }; send(ws, approvedPayload(s, old)); send(s.sender, { t: 'status', rid: old.rid, status: 'approved' }); return; }
+    if (s.pinHash) {                                           // optional PIN, verified server-side, 5 tries / 10 min / IP
+      const pin = String(m.pin || ''); if (!pin) return send(ws, { t: 'pin-required' });
+      if (!hit('pin:' + s.sid + ':' + ipOf(req), 5, 600000)) return send(ws, { t: 'pin-locked' });
+      if (!safeEq(crypto.scryptSync(pin, s.pinSalt, 32).toString('base64url'), s.pinHash)) { log('wrong PIN from', ipOf(req)); return send(ws, { t: 'pin-wrong' }); }
+    }
     if (s.recips.size >= 20) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
     const r = { rid: rnd(9), ws, name: clean(m.name, 40) || 'Device', device: deviceType(req.headers['user-agent']), did: clean(m.did, 64), status: 'pending', key: null };
     s.recips.set(r.rid, r); ws.ctx = { s, role: 'recip', rid: r.rid };
@@ -138,6 +149,9 @@ function onMessage(ws, req, m) {
       case 'kick': if (r) { send(r.ws, { t: 'kicked' }); s.recips.delete(r.rid); try { r.ws && r.ws.close(); } catch {} } break;
       case 'sig': if (r && r.status === 'approved' && m.d && typeof m.d === 'object') send(r.ws, { t: 'sig', d: m.d }); break;
       case 'cancel': expire(s, 'cancelled'); break;
+      case 'extend': { if (s.expires + 300000 > s.maxExp) { send(ws, { t: 'error', msg: 'Maximum session length (30 minutes) reached.' }); break; }
+        s.expires += 300000; clearTimeout(s.timer); s.timer = setTimeout(() => expire(s), s.expires - Date.now()); log(`session ${s.sid.slice(0, 6)} extended by 5 min`);
+        const e = { t: 'extended', expires: s.expires, now: Date.now() }; send(s.sender, e); s.recips.forEach(x => send(x.ws, e)); break; }
     }
   } else {
     const r = s.recips.get(c.rid); if (!r || r.status !== 'approved') return;
@@ -148,7 +162,7 @@ function onMessage(ws, req, m) {
         else if (f.state === 'none') { if (!s.sender) send(ws, { t: 'unavailable', fid: f.id }); else { f.state = 'requested'; send(s.sender, { t: 'upload', fid: f.id }); } }
         break; }
       case 'prog': send(s.sender, { t: 'prog', rid: r.rid, fid: String(m.fid || '').slice(0, 12), name: clean(m.name, 100), pct: Math.min(100, Math.max(0, +m.pct || 0)), speed: Math.max(0, +m.speed || 0),
-        mode: ['direct', 'local', 'relay', 'server', 'connecting'].includes(m.mode) ? m.mode : 'connecting', fdone: +m.fdone || 0, ftotal: +m.ftotal || 0, done: !!m.done, failed: !!m.failed }); break;
+        mode: ['direct', 'local', 'relay', 'server', 'connecting'].includes(m.mode) ? m.mode : 'connecting', fdone: +m.fdone || 0, ftotal: +m.ftotal || 0, bytes: Math.max(0, +m.bytes || 0), secs: Math.max(0, +m.secs || 0), done: !!m.done, failed: !!m.failed }); break;
     }
   }
 }
@@ -158,7 +172,7 @@ const app = express();
 app.disable('x-powered-by'); app.set('trust proxy', TRUST);
 app.use((req, res, next) => {
   res.set({
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src blob:; object-src blob:; connect-src 'self' ws: wss:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
     'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()'
   });
@@ -174,6 +188,7 @@ app.get('/api/diag', (req, res) => {
   res.json({ now: n, ttl: TTL / 1000, proto: req.protocol, host: req.headers.host, yourIp: ip, yourNetwork: k === 'lan' ? 'local network' : k, activeTransfers: all.length,
     visibleOnYourNetwork: all.filter(s => s.visible && s.net === k).length, hiddenOrElsewhere: all.filter(s => !(s.visible && s.net === k)).length, serverAddresses: isPriv(ip) ? myAddrs() : [] });
 });
+if (E.BEAM_TEST === '1') app.get('/api/_test/drop', (q, r) => { wss.clients.forEach(w => w.terminate()); r.json({ dropped: true }); });   // test hook only
 app.get('/api/health', (q, r) => r.json({ ok: true, sessions: sessions.size, ttl: TTL / 1000, now: Date.now() }));
 app.get('/api/config', (req, res) => {
   const lan = [];
@@ -194,7 +209,7 @@ app.get('/api/t/:token', (req, res) => {
   const s = live(req.params.token);
   if (!s) { const g = gone(req.params.token) || (byToken.has(String(req.params.token).toLowerCase()) && { reason: 'expired' });
     return g ? res.status(410).json({ error: 'expired', reason: g.reason }) : res.status(404).json({ error: 'unknown' }); }
-  res.json({ device: s.name, expires: s.expires, now: Date.now() });
+  res.json({ device: s.name, expires: s.expires, now: Date.now(), pin: !!s.pinHash, e2e: s.e2e });
 });
 
 app.get('/api/nearby', (req, res) => {
@@ -205,7 +220,7 @@ app.get('/api/nearby', (req, res) => {
 
 app.get('/api/qr.png', async (req, res) => {
   const u = String(req.query.u || '');
-  if (!/^https?:\/\/[^/\s]{1,100}\/r\/[A-Za-z0-9_-]{16,32}$/.test(u)) return res.sendStatus(400);
+  if (!/^https?:\/\/[^/\s]{1,100}\/r\/[A-Za-z0-9_-]{16,40}(#k=[A-Za-z0-9_-]{20,64})?$/.test(u)) return res.sendStatus(400);
   res.type('png').send(await QRCode.toBuffer(u, { width: 512, margin: 2, errorCorrectionLevel: 'M' }));
 });
 
@@ -214,6 +229,7 @@ app.put('/api/s/:token/up/:fid', (req, res) => {
   const s = live(req.params.token); if (!s) return res.sendStatus(410);
   if (!safeEq(req.headers['x-sender-key'] || '', s.skey)) return res.sendStatus(403);
   const f = s.files.get(req.params.fid); if (!f) return res.sendStatus(404);
+  if (s.e2e) return res.sendStatus(400);
   if (f.state === 'ready' || f.state === 'uploading') return res.sendStatus(409);
   f.state = 'uploading';
   const p = path.join(s.dir, f.id), out = fs.createWriteStream(p, { mode: 0o600 }); let n = 0, done = false;
@@ -227,6 +243,25 @@ app.put('/api/s/:token/up/:fid', (req, res) => {
   });
   req.pipe(out);
 });
+
+// End-to-end encrypted relay: the browser encrypts and uploads ciphertext in sequential parts; the server never sees the key.
+app.put('/api/s/:token/part/:fid', (req, res) => {
+  const s = live(req.params.token); if (!s) return res.sendStatus(410);
+  if (!safeEq(req.headers['x-sender-key'] || '', s.skey)) return res.sendStatus(403);
+  const f = s.files.get(req.params.fid); if (!f || !s.e2e) return res.sendStatus(404);
+  const i = +req.query.i, last = req.query.last === '1', cap = f.size * 1.02 + 2 * 1048576;
+  if (!Number.isInteger(i) || i < 0 || f.state === 'ready') return res.sendStatus(409);
+  if (i === 0) { if (f.state === 'uploading') return res.sendStatus(409); f.state = 'uploading'; f.nextPart = 0; f.got = 0; f.path = path.join(s.dir, f.id); f.out = fs.createWriteStream(f.path, { mode: 0o600 });
+    f.out.on('error', () => abort(f, s)); }
+  else if (f.state !== 'uploading' || i !== f.nextPart) return res.sendStatus(409);
+  let n = 0; req.on('data', c => { n += c.length; f.got += c.length; if (n > 17 * 1048576 || f.got > cap) { abort(f, s); res.status(413).end(); req.destroy(); } });
+  req.on('aborted', () => abort(f, s));
+  req.on('end', () => { if (f.state !== 'uploading') return; f.nextPart++;
+    if (!last) return res.sendStatus(204);
+    f.out.end(() => { f.state = 'ready'; f.out = null; s.recips.forEach(r => r.status === 'approved' && send(r.ws, { t: 'ready', fid: f.id })); res.sendStatus(204); }); });
+  req.pipe(f.out, { end: false });
+});
+function abort(f, s) { if (f.state !== 'uploading') return; try { f.out && f.out.destroy(); } catch {} f.out = null; fs.rm(f.path || '', { force: true }, () => {}); f.state = 'none'; s.recips.forEach(r => send(r.ws, { t: 'unavailable', fid: f.id })); }
 
 function authRecipient(req, res) {
   const s = live(req.params.token); if (!s) { res.sendStatus(410); return null; }
@@ -242,6 +277,7 @@ app.get('/api/s/:token/f/:fid', (req, res) => {
 });
 app.get('/api/s/:token/zip', (req, res) => {
   const a = authRecipient(req, res); if (!a) return;
+  if (a.s.e2e) return res.status(409).send('ZIP is not available for end-to-end encrypted transfers');
   const list = String(req.query.ids || '').split(',').map(i => a.s.files.get(i)).filter(f => f && f.state === 'ready');
   if (!list.length) return res.sendStatus(404);
   res.set({ 'Content-Disposition': cd('Beam-files.zip'), 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
@@ -253,11 +289,12 @@ app.get('/api/s/:token/zip', (req, res) => {
 
 const ROOT = __dirname, send_ = (r, f, h = {}) => r.sendFile(path.join(ROOT, f), { headers: h, dotfiles: 'deny' });
 // Only these exact files are public. Source files (server.js, package.json, test/, node_modules/) are never served.
-const STATIC = new Set(['styles.css', 'app.js', 'theme.js', 'manifest.webmanifest']);
+const STATIC = new Set(['styles.css', 'app.js', 'theme.js', 'manifest.webmanifest', 'i18n.js', 'core.js', 'send.js', 'receive.js', 'download.js']);
 app.get('/vendor/jsqr.js', (q, r) => r.sendFile(require.resolve('jsqr')));
 app.get('/sw.js', (q, r) => send_(r, 'sw.js', { 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' }));
 app.get('/icons/:f', (q, r) => /^[\w.-]+\.(png|svg)$/.test(q.params.f) ? send_(r, 'icons/' + q.params.f, { 'Cache-Control': 'public, max-age=86400' }) : r.sendStatus(404));
 app.get('/:f', (q, r, next) => STATIC.has(q.params.f) ? send_(r, q.params.f, { 'Cache-Control': 'no-cache' }) : next());
+app.post('/share', (q, r) => r.redirect(303, '/send'));   // normally intercepted by the service worker (Android share target)
 app.get(['/', '/send', '/receive', '/r/:token'], (q, r) => send_(r, 'index.html', { 'Cache-Control': 'no-store' }));
 app.use((q, r) => r.status(404).send('Not found'));
 
