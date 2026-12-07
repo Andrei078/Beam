@@ -91,7 +91,7 @@ B.viewSend = function viewSend() {
       case 'dl': notify(_('File downloaded'), (st.recips.get(m.rid)?.name || _('Device')) + ' · ' + m.name); break;
       case 'prog': { const r = st.recips.get(m.rid); if (!r) break; r.prog = m; if (m.failed) r.failed = true;
         if (m.done && m.fdone === m.ftotal) { r.finished = true; r.sum = { bytes: m.bytes, secs: m.secs, files: m.ftotal }; st.delivered++; if (m.mode !== 'server') { notify(_('Download complete'), r.name); B.fx.beep('done'); B.fx.vibrate(120); B.fx.confetti(); } }
-        drawR(); break; }
+        (m.done || m.failed) ? drawR() : drawSoon(); break; }
       case 'expired': end(m.reason === 'cancelled' ? 'cancelled' : m.reason === 'lost' ? 'lost' : 'expired'); break;
     }
   }
@@ -158,7 +158,7 @@ B.viewSend = function viewSend() {
     $('#ex').onclick = () => st.ws.send({ t: 'extend' });
     $('#aa').onchange = e => { st.auto = e.target.checked; if (st.auto) st.recips.forEach(r => r.status === 'pending' && approve(r.rid, false)); };
     const T = () => { const left = (st.sess.expires - Date.now() - st.off) / 1000; B.setRing('rg1', left * 1000 / st.span, fmtT(left)); if (left <= -2) verify(); };
-    st.tick = setInterval(T, 250); T(); st.sync = setInterval(verify, 20000); setConn(); wake(); drawR();
+    st.tick = setInterval(T, 1000); T(); st.sync = setInterval(verify, 20000); setConn(); wake(); drawR();
   }
   // The server is the only authority on expiry: confirm with it, and re-sync our clock from it.
   async function verify() {
@@ -168,6 +168,7 @@ B.viewSend = function viewSend() {
       else if (r.status === 410 || r.status === 404) end(r.status === 404 ? 'lost' : ((await r.json().catch(() => ({}))).reason === 'cancelled' ? 'cancelled' : 'expired')); }
     catch {} st.verifying = false;
   }
+  let drawT = 0; const drawSoon = () => { if (!drawT) drawT = setTimeout(() => { drawT = 0; drawR(); }, 300); };   // progress updates arrive often: redraw at most ~3x/s
   function drawR() {
     const box = $('#rc'); if (!box) return; const rs = [...st.recips.values()], text = st.mode === 'text';
     const pend = $('#pend');
@@ -178,7 +179,7 @@ B.viewSend = function viewSend() {
       const stat = r.status === 'pending' ? `<span class="badge">${_('Waiting for approval')}</span>` : r.status === 'left' ? `<span class="badge err">${_('Disconnected')}</span>` : r.failed ? `<span class="badge err">${_('Failed')}</span>` : r.finished ? `<span class="badge ok">${_('Completed')}</span>` : p && !p.done ? `<span class="badge ok">${_('Downloading')}</span>` : `<span class="badge ok">${_('Connected')}</span>`;
       const sum = r.sum && !r.sum.text ? `<div class="sumcard"><div><b>${B.n(r.sum.files, 'file', 'files')}</b><span>${_('delivered')}</span></div><div><b>${fmtB(r.sum.bytes || 0)}</b><span>${_('size')}</span></div><div><b>${(r.sum.secs || 0).toFixed(1)} s</b><span>${_('time')}</span></div><div><b>${r.sum.secs > 0 ? (r.sum.bytes / r.sum.secs / 1048576).toFixed(1) : '–'} MB/s</b><span>${_('average speed')}</span></div></div>` : r.sum?.text ? `<div class="muted sm" style="margin-top:8px">${_('Text delivered')}</div>` : '';
       return `<div class="rrow"><div class="row between gap wrapf"><div class="row gap">${r.finished ? B.okMark().replace('okmark', 'okmark" style="width:36px;height:36px') : ic(devIcon(r.device), 'lg')}<div><b>${esc(r.name)}</b><div class="muted sm">${esc(r.device)}</div></div></div><div class="row gap wrapf">${stat}${p && !text ? badge(mode) : ''}</div></div>
-        ${p && !p.done && !r.finished ? `<div class="bar" style="margin:12px 0 6px"><i style="width:${pct}%"></i></div><div class="muted sm">${esc(p.name)} · ${pct.toFixed(0)}% · ${(p.speed / 1048576).toFixed(1)} MB/s · ${p.fdone}/${p.ftotal}</div>` : sum}
+        ${p && !p.done && !r.finished ? `<div class="bar" style="margin:12px 0 6px"><i style="transform:scaleX(${pct / 100})"></i></div><div class="muted sm">${esc(p.name)} · ${pct.toFixed(0)}% · ${(p.speed / 1048576).toFixed(1)} MB/s · ${p.fdone}/${p.ftotal}</div>` : sum}
         <div class="row gap" style="margin-top:12px">${r.status === 'pending' ? `<button class="btn pri sm" data-a="${r.rid}">${_('Approve')}</button><button class="btn sm" data-t="${r.rid}">${_('Approve & trust')}</button><button class="btn sm danger" data-d="${r.rid}">${_('Deny')}</button>` : r.status !== 'left' ? `<button class="btn sm danger" data-k="${r.rid}">${_('Disconnect')}</button>` : ''}</div></div>`; }).join('')
       : `<div class="radar" aria-hidden="true"><i></i><i></i><i></i><b>${ic('wifi', 'lg')}</b></div><div class="empty" style="margin-top:12px">${_('Waiting for devices… They’ll appear here the moment they open your link or enter your code.')}</div>`;
     $$('[data-a]', box).forEach(b => b.onclick = () => approve(b.dataset.a, false)); $$('[data-t]', box).forEach(b => b.onclick = () => approve(b.dataset.t, true));

@@ -34,7 +34,8 @@ const S = { cfg: { ice: [], lan: [], ttl: 300000, maxFile: 2147483648, maxSessio
 const base = () => S.cfg.publicUrl || (S.cfg.lan.length && /^(localhost|127\.|\[::1\])/.test(location.hostname) ? S.cfg.lan[0] : location.origin);
 const linkFor = (t, key) => `${base()}/r/${t}${key ? '#k=' + key : ''}`;
 const addHist = r => { const h = store.get('hist', []); h.unshift({ ...r, at: Date.now() }); store.set('hist', h.slice(0, 20)); };
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const motion = () => document.documentElement.dataset.motion || 'full';
+const reduced = () => motion() !== 'full';          // gentle/none: no confetti, ripples, spotlight or slide-in reveals
 
 /* ---------- toasts / notifications / clipboard ---------- */
 function toast(msg, kind = '') { const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg; const tc = $('#toasts'); while (tc.children.length >= 3) tc.firstChild.remove(); tc.append(t); setTimeout(() => t.remove(), 4000); }
@@ -54,17 +55,28 @@ function beep(kind) {
 const vibrate = p => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
 function confetti() {
   if (reduced()) return; const c = document.createElement('canvas'); c.id = 'confetti'; c.width = innerWidth; c.height = innerHeight; document.body.append(c); const x = c.getContext('2d');
-  const cols = ['#5b5bf0', '#a45cf6', '#f472b6', '#38bdf8', '#22c55e', '#f59e0b'], ps = Array.from({ length: 130 }, () => ({ x: innerWidth / 2 + (Math.random() - .5) * 160, y: innerHeight * .55, vx: (Math.random() - .5) * 16, vy: -Math.random() * 15 - 5, s: 5 + Math.random() * 6, r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: cols[Math.random() * cols.length | 0] }));
+  const cols = ['#3f6bff', '#8a5cf6', '#f472b6', '#38bdf8', '#22c55e', '#f59e0b'], ps = Array.from({ length: 130 }, () => ({ x: innerWidth / 2 + (Math.random() - .5) * 160, y: innerHeight * .55, vx: (Math.random() - .5) * 16, vy: -Math.random() * 15 - 5, s: 5 + Math.random() * 6, r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: cols[Math.random() * cols.length | 0] }));
   const t0 = performance.now(); (function f(t) { const dt = t - t0; x.clearRect(0, 0, c.width, c.height); ps.forEach(p => { p.vy += .32; p.x += p.vx; p.y += p.vy; p.r += p.vr; x.save(); x.translate(p.x, p.y); x.rotate(p.r); x.fillStyle = p.c; x.globalAlpha = Math.max(0, 1 - dt / 2800); x.fillRect(-p.s / 2, -p.s / 3, p.s, p.s * .6); x.restore(); });
     dt < 2900 ? requestAnimationFrame(f) : c.remove(); })(t0);
 }
 document.addEventListener('pointerdown', e => { const b = e.target.closest('.btn'); if (!b || reduced()) return; const r = b.getBoundingClientRect(), s = document.createElement('span'); s.className = 'rp'; s.style.left = e.clientX - r.left + 'px'; s.style.top = e.clientY - r.top + 'px'; b.append(s); setTimeout(() => s.remove(), 650); });
-document.addEventListener('pointermove', e => { const el = e.target.closest && e.target.closest('.card,.near,.cta a'); if (!el) return; const r = el.getBoundingClientRect(); el.style.setProperty('--mx', e.clientX - r.left + 'px'); el.style.setProperty('--my', e.clientY - r.top + 'px'); el.classList.add('spot'); });
-let io; const reveal = root => { const els = $$('.rv', root || document); if (!('IntersectionObserver' in window) || reduced()) return els.forEach(e => e.classList.add('in'));
+let pm = null; document.addEventListener('pointermove', e => { if (reduced()) return; if (!pm) requestAnimationFrame(() => { const ev = pm; pm = null; const el = ev.target.closest && ev.target.closest('.card,.near,.cta a'); if (!el) return; const r = el.getBoundingClientRect(); el.style.setProperty('--mx', ev.clientX - r.left + 'px'); el.style.setProperty('--my', ev.clientY - r.top + 'px'); el.classList.add('spot'); }); pm = e; }, { passive: true });   // one update per frame
+let io; const reveal = root => { const els = $$('.rv', root || document); if (!('IntersectionObserver' in window) || motion() === 'off' || motion() === 'reduced') return els.forEach(e => e.classList.add('in'));
   io = io || new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } }), { threshold: .12 }); els.forEach(e => io.observe(e)); };
 const okMark = () => `<svg class="okmark" viewBox="0 0 56 56"><circle cx="28" cy="28" r="26.5"/><path d="M16 29l8 8 16-17"/></svg>`;
-const ring = (id) => `<div class="tring" id="${id}"><svg viewBox="0 0 110 110" width="110" height="110"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b5bf0"/><stop offset="1" stop-color="#a45cf6"/></linearGradient></defs><circle class="bg" cx="55" cy="55" r="48"/><circle class="fg" cx="55" cy="55" r="48" stroke-dasharray="301.6" stroke-dashoffset="0"/></svg><div class="tx">05:00</div></div>`;
-const setRing = (id, frac, text) => { const e = $('#' + id); if (!e) return; $('.fg', e).style.strokeDashoffset = String(301.6 * (1 - Math.max(0, Math.min(1, frac)))); $('.tx', e).textContent = text; e.classList.toggle('low', frac < .1); };
+const ring = (id) => `<div class="tring" id="${id}"><svg viewBox="0 0 110 110" width="110" height="110"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3f6bff"/><stop offset="1" stop-color="#8a5cf6"/></linearGradient></defs><circle class="bg" cx="55" cy="55" r="48"/><circle class="fg" cx="55" cy="55" r="48" stroke-dasharray="301.6" stroke-dashoffset="0"/></svg><div class="tx">05:00</div></div>`;
+const setRing = (id, frac, text) => { const e = $('#' + id); if (!e || e._t === text) return; e._t = text; $('.fg', e).style.strokeDashoffset = String(301.6 * (1 - Math.max(0, Math.min(1, frac)))); $('.tx', e).textContent = text; e.classList.toggle('low', frac < .1); };   // only touches the DOM when the second changes
+
+/* ---------- resource saving: pause decorative loops while busy or idle ---------- */
+let _busy = false; Object.defineProperty(B, 'busy', { get: () => _busy, set: v => { _busy = !!v; document.documentElement.toggleAttribute('data-busy', _busy); } });
+let lastAct = Date.now(); const root = document.documentElement;
+const act = () => { lastAct = Date.now(); if (root.hasAttribute('data-idle')) root.removeAttribute('data-idle'); };
+['pointermove', 'keydown', 'touchstart', 'wheel', 'scroll'].forEach(ev => addEventListener(ev, act, { passive: true, capture: true }));
+setInterval(() => { if (!document.hidden && Date.now() - lastAct > 45000) root.setAttribute('data-idle', ''); }, 5000);
+// the Settings select applies instantly; "auto" re-reads the system preference
+B.applyMotion = () => { const mo = store.get('motion', 'auto'), mq = matchMedia('(prefers-reduced-motion: reduce)').matches || !!(navigator.connection && navigator.connection.saveData);
+  root.dataset.motion = mo === 'auto' ? (mq ? 'reduced' : 'full') : mo; root.dataset.motionSys = mq ? '1' : '0'; };
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener && matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', B.applyMotion);
 
 /* ---------- websocket with instant reconnect ---------- */
 function openWS(onmsg, onopen, onclose) {
@@ -84,12 +96,15 @@ function videoThumb(file) {
     v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = u; setTimeout(() => fin(''), 4000); v.onerror = () => fin(''); v.onloadedmetadata = () => { v.currentTime = Math.min(1, (v.duration || 1) / 4); };
     v.onseeked = () => { try { const sc = Math.min(1, 96 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas'); c.width = Math.max(1, v.videoWidth * sc | 0); c.height = Math.max(1, v.videoHeight * sc | 0); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); fin(c.toDataURL('image/jpeg', .6)); } catch { fin(''); } }; });
 }
-async function thumb(file) {
+let tq = Promise.resolve();                                    // decode one image at a time: selecting 100 photos must not spike memory
+async function thumbNow(file) {
   if (/^video\//.test(file.type) && file.size < 2e9) return videoThumb(file);
   if (!/^image\/(png|jpe?g|webp|gif|bmp|avif)/.test(file.type) || file.size > 40e6) return '';
-  try { const bm = await createImageBitmap(file), sc = Math.min(1, 96 / Math.max(bm.width, bm.height)), c = document.createElement('canvas'); c.width = Math.max(1, bm.width * sc | 0); c.height = Math.max(1, bm.height * sc | 0);
+  try { let bm; try { bm = await createImageBitmap(file, { resizeWidth: 96, resizeQuality: 'low' }); } catch { bm = await createImageBitmap(file); }   // decode straight at 96 px where supported
+    const sc = Math.min(1, 96 / Math.max(bm.width, bm.height)), c = document.createElement('canvas'); c.width = Math.max(1, bm.width * sc | 0); c.height = Math.max(1, bm.height * sc | 0);
     c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close(); return c.toDataURL('image/jpeg', .6); } catch { return ''; }
 }
+const thumb = file => { const p = tq.then(() => thumbNow(file)); tq = p.catch(() => {}); return p; };
 const extOf = n => (n.split('.').pop() || '').slice(0, 4).toUpperCase();
 const fcard = (f, extra = '', th = f.thumb, i = 0) => `<div class="fc" style="animation-delay:${Math.min(i, 12) * 35}ms"><div class="fth">${th ? `<img src="${th}" alt="">` : esc(extOf(f.name) || 'FILE')}</div><div class="grow"><div class="fn">${esc(f.name)}</div><div class="fm">${fmtB(f.size)} · ${esc(f.type || _('unknown type'))}</div></div>${extra}</div>`;
 

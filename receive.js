@@ -11,10 +11,17 @@ B.nearbyWidget = function nearbyWidget(box) {
     box.innerHTML = list.length ? list.map((d, i) => `<button class="near" data-t="${esc(d.token)}" style="animation-delay:${i * 70}ms"><div class="ico">${ic(devIcon(d.type), 'lg')}</div><div class="grow"><b>${esc(d.name)}</b> <span class="muted sm">· ${esc(d.type)}</span><div class="muted sm">${d.count ? B.n(d.count, 'file', 'files') : _('text message')}${d.desc ? ' · ' + esc(d.desc) : ''}</div></div><span class="badge ok">${_('Available')}</span></button>`).join('')
       : `<div class="empty"><div class="radar" aria-hidden="true" style="width:72px;height:72px"><i></i><i></i><i></i><b style="width:34px;height:34px">${ic('wifi')}</b></div><div style="margin-top:10px">${_('No nearby senders right now.')}<br>${_('Beam lists senders on the <b>same network</b> that haven’t turned on Privacy mode. Browsers can’t scan a network by themselves, so if you don’t see a device, use a QR code or 6-digit code instead.')}</div></div>`;
   };
-  const poll = async () => { if (stop) return; try { const r = await fetch('/api/nearby?did=' + did); draw(r.ok ? await r.json() : []); } catch { draw([]); } timer = setTimeout(poll, 3000); };
+  let etag = '', same = 0;
+  const poll = async () => {                                       // paused while the tab is hidden; backs off 4s -> 10s while nothing changes; ETag makes unchanged answers tiny
+    if (stop || document.hidden) return;
+    try { const r = await fetch('/api/nearby?did=' + did, { headers: etag ? { 'If-None-Match': etag } : {} });
+      if (r.status === 304) same++; else { etag = r.headers.get('etag') || ''; draw(r.ok ? await r.json() : []); same = 0; } } catch { draw([]); }
+    timer = setTimeout(poll, same > 4 ? 10000 : 4000); };
+  const onVis = () => { if (!document.hidden && !stop) { clearTimeout(timer); same = 0; poll(); } };
+  document.addEventListener('visibilitychange', onVis);
   box.innerHTML = `<div class="skel"></div>`;
   box.addEventListener('click', e => { const b = e.target.closest('.near'); if (b) B.go('/r/' + b.dataset.t); });
-  poll(); return () => { stop = true; clearTimeout(timer); };
+  poll(); return () => { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVis); };
 };
 
 B.viewReceive = function viewReceive() {

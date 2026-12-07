@@ -5,20 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Beam — Send files. Anywhere. Instantly.</title>
 <meta name="description" content="Send files between any devices with a QR code, a 6-digit code or a link. Peer-to-peer first. No account. Nothing stored.">
-<meta name="theme-color" content="#5b5bf0">
+<meta name="theme-color" content="#3f6bff">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Beam">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<script src="/theme.js"></script>
-<link rel="stylesheet" href="/styles.css">
+<script src="/dist/theme.f53eec700a.js"></script>
+<link rel="stylesheet" href="/dist/app.8c7a04ac63.css">
 </head>
 <body>
 <header class="hdr"><div class="wrap hdr-in">
-  <a href="/" data-link class="logo"><img src="/icons/icon.svg" alt="" width="28" height="28"><span>Beam</span></a>
+  <a href="/" data-link class="logo"><img src="/icons/logo-64.png" alt="" width="28" height="28" decoding="async"><span>Beam</span></a>
   <nav class="nav"><a href="/#features" data-link data-i18n="Features">Features</a><a href="/#how" data-link data-i18n="How it works">How it works</a></nav>
   <div class="hdr-act">
     <div class="lang" role="group" aria-label="Language"><button data-l="ro">RO</button><button data-l="en">EN</button></div>
@@ -36,6 +36,7 @@
   <label class="row-sw"><span><b data-i18n="Auto Accept">Auto Accept</b><small data-i18n="Skip the approval prompt for devices you've trusted before. Off by default.">Skip the approval prompt for devices you've trusted before. Off by default.</small></span><input type="checkbox" id="setAuto" class="sw"></label>
   <label class="row-sw"><span><b data-i18n="Privacy mode">Privacy mode</b><small data-i18n="Don't list my transfers under &quot;Nearby devices&quot;. Share only by QR, code or link.">Don't list my transfers under "Nearby devices". Share only by QR, code or link.</small></span><input type="checkbox" id="setPriv" class="sw"></label>
   <label class="row-sw"><span><b data-i18n="Sound and vibration">Sound and vibration</b><small data-i18n="Play a short sound when a device connects or a transfer completes.">Play a short sound when a device connects or a transfer completes.</small></span><input type="checkbox" id="setSound" class="sw"></label>
+  <label class="fld"><span data-i18n="Animations">Animations</span><select id="setMotion" class="sel"><option value="auto" data-i18n="Automatic (follow system)">Automatic (follow system)</option><option value="full" data-i18n="Full">Full</option><option value="reduced" data-i18n="Gentle (fades only)">Gentle (fades only)</option><option value="off" data-i18n="Off">Off</option></select><small id="motionHint" class="muted" style="font-weight:400"></small></label>
   <div><b class="sm" data-i18n="My devices (trusted)">My devices (trusted)</b><div id="trustedList"></div></div>
   <button type="button" class="btn sm" id="diagBtn" data-i18n="Check connection">Check connection</button><pre id="diagOut" class="muted sm" style="white-space:pre-wrap;margin:0" hidden></pre>
   <div class="row gap"><button type="button" class="btn ghost sm" id="clrTrusted" data-i18n="Forget trusted devices">Forget trusted devices</button><button type="button" class="btn ghost sm" id="clrHist" data-i18n="Clear history">Clear history</button></div>
@@ -46,10 +47,5 @@
   <p class="muted sm" data-i18n="PWA limits: transfers only run while Beam is open on screen. Browsers don't allow background transfers, and iOS may pause a page that's in the background or locked.">PWA limits: transfers only run while Beam is open on screen. Browsers don't allow background transfers, and iOS may pause a page that's in the background or locked.</p>
   <button class="btn pri" value="ok" data-i18n="Got it">Got it</button>
 </form></dialog>
-<script src="/i18n.js"></script>
-<script src="/core.js"></script>
-<script src="/send.js"></script>
-<script src="/receive.js"></script>
-<script src="/download.js"></script>
-<script src="/app.js"></script>
+<script src="/dist/app.45c72e1b8e.js" defer></script>
 </body></html>

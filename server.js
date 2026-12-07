@@ -28,7 +28,8 @@ const sessions = new Map(), byToken = new Map(), byCode = new Map();
 /* ---------- helpers ---------- */
 const ipOf = req => ((TRUST && req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '').replace(/^::ffff:/, '');
 const isPriv = ip => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.1[89]\.|::1$|f[cd]|fe80)/i.test(ip);
-const myAddrs = () => { const a = []; for (const l of Object.values(os.networkInterfaces())) for (const i of l || []) if (!i.internal && i.family === 'IPv4') a.push(i.address); return a; };
+let _ad = { t: 0, v: [] };                                         // os.networkInterfaces() is a syscall: cache it for 15 s
+const myAddrs = () => { if (Date.now() - _ad.t > 15000) { const a = []; for (const l of Object.values(os.networkInterfaces())) for (const i of l || []) if (!i.internal && i.family === 'IPv4') a.push(i.address); _ad = { t: Date.now(), v: a }; } return _ad.v; };
 // "Same network" heuristic: private/loopback addresses, the server's own addresses, or the server's own /24 => 'lan';
 // otherwise the public IP (IPv6: its /64) so devices behind one NAT/router match each other.
 function netKey(ip) {
@@ -127,16 +128,24 @@ function onMessage(ws, req, m) {
     const s = live(String(m.token)); if (!s) { const g = gone(m.token); log('join miss:', g ? g.reason : 'unknown token'); return send(ws, { t: 'gone', reason: g ? g.reason : 'unknown' }); }
     const old = m.resume && s.recips.get(String(m.resume.rid));
     if (old && old.key && safeEq(m.resume.key, old.key)) { old.ws = ws; old.status = 'approved'; ws.ctx = { s, role: 'recip', rid: old.rid }; send(ws, approvedPayload(s, old)); send(s.sender, { t: 'status', rid: old.rid, status: 'approved' }); return; }
-    if (s.pinHash) {                                           // optional PIN, verified server-side, 5 tries / 10 min / IP
-      const pin = String(m.pin || ''); if (!pin) return send(ws, { t: 'pin-required' });
-      if (!hit('pin:' + s.sid + ':' + ipOf(req), 5, 600000)) return send(ws, { t: 'pin-locked' });
-      if (!safeEq(crypto.scryptSync(pin, s.pinSalt, 32).toString('base64url'), s.pinHash)) { log('wrong PIN from', ipOf(req)); return send(ws, { t: 'pin-wrong' }); }
-    }
-    if (s.recips.size >= 20) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
-    const r = { rid: rnd(9), ws, name: clean(m.name, 40) || 'Device', device: deviceType(req.headers['user-agent']), did: clean(m.did, 64), status: 'pending', key: null };
+    const finishJoin = () => {
+      if (ws.readyState !== 1 || ws.ctx || !live(String(m.token))) return;
+      if (s.recips.size >= 20) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
+          const r = { rid: rnd(9), ws, name: clean(m.name, 40) || 'Device', device: deviceType(req.headers['user-agent']), did: clean(m.did, 64), status: 'pending', key: null };
     s.recips.set(r.rid, r); ws.ctx = { s, role: 'recip', rid: r.rid };
     send(ws, { t: 'pending', rid: r.rid, device: s.name, expires: s.expires, now: Date.now() });
-    send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did }); return;
+    send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did });
+    };
+    if (s.pinHash) {                                           // optional PIN: verified server-side with ASYNC scrypt (never blocks other users), 5 tries / 10 min / IP
+      const pin = String(m.pin || ''); if (!pin) return send(ws, { t: 'pin-required' });
+      if (!hit('pin:' + s.sid + ':' + ipOf(req), 5, 600000)) return send(ws, { t: 'pin-locked' });
+      if (ws.joining) return; ws.joining = true;
+      crypto.scrypt(pin, s.pinSalt, 32, (err, key) => { ws.joining = false;
+        if (err || !safeEq(key.toString('base64url'), s.pinHash)) { log('wrong PIN from', ipOf(req)); return send(ws, { t: 'pin-wrong' }); }
+        finishJoin(); });
+      return;
+    }
+    finishJoin(); return;
   }
   if (!c) return;
   const { s } = c;
@@ -287,15 +296,31 @@ app.get('/api/s/:token/zip', (req, res) => {
   z.finalize();
 });
 
-const ROOT = __dirname, send_ = (r, f, h = {}) => r.sendFile(path.join(ROOT, f), { headers: h, dotfiles: 'deny' });
-// Only these exact files are public. Source files (server.js, package.json, test/, node_modules/) are never served.
-const STATIC = new Set(['styles.css', 'app.js', 'theme.js', 'manifest.webmanifest', 'i18n.js', 'core.js', 'send.js', 'receive.js', 'download.js']);
-app.get('/vendor/jsqr.js', (q, r) => r.sendFile(require.resolve('jsqr')));
-app.get('/sw.js', (q, r) => send_(r, 'sw.js', { 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' }));
-app.get('/icons/:f', (q, r) => /^[\w.-]+\.(png|svg)$/.test(q.params.f) ? send_(r, 'icons/' + q.params.f, { 'Cache-Control': 'public, max-age=86400' }) : r.sendStatus(404));
-app.get('/:f', (q, r, next) => STATIC.has(q.params.f) ? send_(r, q.params.f, { 'Cache-Control': 'no-cache' }) : next());
+const ROOT = __dirname, zlib = require('zlib');
+// Static files are compressed ONCE (brotli + gzip) and then served from memory: no per-request CPU, tiny transfers, 304 via ETag.
+const AC = new Map();
+function asset(file, compress) {
+  const st = fs.statSync(file); let a = AC.get(file);
+  if (!a || a.m !== st.mtimeMs) { const buf = fs.readFileSync(file); a = { m: st.mtimeMs, buf, etag: '"' + crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + '"',
+    br: compress ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }) : null, gz: compress ? zlib.gzipSync(buf, { level: 9 }) : null }; AC.set(file, a); }
+  return a;
+}
+function serveAsset(req, res, file, type, cache, compress = true) {
+  let a; try { a = asset(file, compress); } catch { return res.sendStatus(404); }
+  res.set({ 'Content-Type': type, ETag: a.etag, 'Cache-Control': cache, Vary: 'Accept-Encoding' });
+  if (req.headers['if-none-match'] === a.etag) return res.status(304).end();
+  const ae = req.headers['accept-encoding'] || ''; let body = a.buf;
+  if (compress && /\bbr\b/.test(ae) && a.br.length < body.length) { res.set('Content-Encoding', 'br'); body = a.br; } else if (compress && /\bgzip\b/.test(ae) && a.gz.length < body.length) { res.set('Content-Encoding', 'gzip'); body = a.gz; }
+  res.set('Content-Length', body.length); res.end(req.method === 'HEAD' ? undefined : body);
+}
+const JS = 'text/javascript; charset=utf-8', NOCACHE = 'no-cache';
+app.get('/vendor/jsqr.js', (q, r) => serveAsset(q, r, require.resolve('jsqr'), JS, 'public, max-age=604800'));
+app.get('/sw.js', (q, r) => { r.set('Service-Worker-Allowed', '/'); serveAsset(q, r, path.join(ROOT, 'sw.js'), JS, NOCACHE); });
+app.get('/manifest.webmanifest', (q, r) => serveAsset(q, r, path.join(ROOT, 'manifest.webmanifest'), 'application/manifest+json', 'public, max-age=3600'));
+app.get('/dist/:f', (q, r) => /^[\w.-]+\.(js|css)$/.test(q.params.f) ? serveAsset(q, r, path.join(ROOT, 'dist', q.params.f), q.params.f.endsWith('.css') ? 'text/css; charset=utf-8' : JS, 'public, max-age=31536000, immutable') : r.sendStatus(404));   // content-hashed => cache forever
+app.get('/icons/:f', (q, r) => /^[\w.-]+\.png$/.test(q.params.f) ? serveAsset(q, r, path.join(ROOT, 'icons', q.params.f), 'image/png', 'public, max-age=604800', false) : r.sendStatus(404));
 app.post('/share', (q, r) => r.redirect(303, '/send'));   // normally intercepted by the service worker (Android share target)
-app.get(['/', '/send', '/receive', '/r/:token'], (q, r) => send_(r, 'index.html', { 'Cache-Control': 'no-store' }));
+app.get(['/', '/send', '/receive', '/r/:token'], (q, r) => serveAsset(q, r, path.join(ROOT, 'index.html'), 'text/html; charset=utf-8', NOCACHE));
 app.use((q, r) => r.status(404).send('Not found'));
 
 /* ---------- server + WebSocket ---------- */

@@ -63,6 +63,29 @@ camera scanning, PWA install & share target, end-to-end encryption, screen wake-
 ### Honest limits
 Larger DataChannel chunks (up to 256 KB) are used; parallel channels were not added (they share one SCTP association, so they rarely help). PDF/video preview depends on the browser's built-in viewer. E2E relay downloads are held in memory (≈150 MB mobile / 400 MB desktop). Transfers still need the page open; nothing was verified on physical iOS/Android hardware (see Tests).
 
+## Performance & resources (v3)
+Measured on the same machine, headless Chromium, previous version vs this one:
+
+| | before | after |
+|---|---|---|
+| First visit, bytes / requests | 145.5 KB / 10 | **38 KB / 5** (Brotli, one bundle) |
+| Repeat visit, network requests | 9 | **1** (hashed files cached for a year) |
+| Romanian texts | always sent (25 KB) | only for Romanian users |
+| Home page, animations on (main thread, 6 s) | 548 ms | **7 ms** (0 style/layout recalcs, was ~370) |
+| Home page left idle > 45 s (10 s) | 324 ms | **5 ms** (decorative animation pauses) |
+| Sender waiting screen (main thread, 6 s) | 222 ms | **15 ms** |
+| 120 MB direct transfer | ~14 MB/s | **~20 MB/s** |
+| ...CPU of receiver / sender page during it | 1.5–2.0 s | **0.5–0.6 s** |
+| 12 photos × 12 MP (thumbnails) | 5.2 s, +566 MB RAM | **4.1 s, +94 MB RAM** |
+
+What was done: one minified, content-hashed bundle served pre-compressed (Brotli/gzip) from memory with ETag/304 and `immutable` caching; Romanian dictionary loaded on demand; progress bars and hero animation use `transform` only (no per-frame layout); countdown updates once per second; Nearby polling pauses in hidden tabs, backs off and uses ETag; thumbnails are decoded one at a time at 96 px; background animation pauses during transfers and when idle; PIN checks use async scrypt; network-interface lookups cached; no `backdrop-filter`/blur anywhere.
+
+### Animations
+Settings → **Animations**: *Automatic* (follows the system; Windows "Animation effects: off", macOS "Reduce motion", battery saver and Save-Data all select the gentle mode), *Full*, *Gentle (fades only)*, *Off*. If animations look missing on a laptop, the system is asking for reduced motion — pick **Full**.
+
+### Building
+Sources (`core.js`, `send.js`, `styles.css`, `index.src.html`, …) are bundled by `npm run build` (needs `npm install` for the dev tools terser/csso) into `dist/`, `index.html` and `sw.js`. The zip already contains the built output, so you only need to rebuild after editing sources.
+
 ## Architecture
 - **Server (`server.js`)**: Express + `ws`. In-memory sessions (single instance; multi-instance needs Redis + sticky WebSockets). A `setTimeout` per session plus a 2 s sweeper expire sessions, notify clients, close sockets and delete temp files even if the sender closed the tab.
 - **Codes/links**: 6-digit code from `crypto.randomInt`, unique among live sessions; link = 128-bit random token (`/r/<token>`); QR encodes the link. 10 wrong codes / 10 min / IP → 429.

@@ -38,7 +38,7 @@ B.viewDownload = function viewDownload(token) {
   const sendJoin = () => st.ws.send({ t: 'join', token, name: devName(), did, resume: saved, pin: st.pin });
   function connect() {
     st.ws = openWS(onMsg, sendJoin, () => {});
-    st.tick = setInterval(() => { const e = $('#cd'); if (e) e.textContent = fmtT((st.exp - Date.now() - st.off) / 1000); }, 500);
+    st.tick = setInterval(() => { const e = $('#cd'); const t = fmtT((st.exp - Date.now() - st.off) / 1000); if (e && e.textContent !== t) e.textContent = t; }, 1000);
     document.addEventListener('visibilitychange', onVis);
   }
   function onVis() { if (document.visibilityState === 'visible' && !st.ended) st.ws && st.ws.ensure(); }
@@ -183,14 +183,14 @@ B.viewDownload = function viewDownload(token) {
     $('#prog').hidden = false;
     const paint = () => { const now = performance.now(); if (now - lastT > 400) { speed = .6 * speed + .4 * ((R.done - lastB) / ((now - lastT) / 1000)); lastB = R.done; lastT = now; }
       const pct = total ? Math.min(100, R.done / total * 100) : 100, eta = speed > 1 ? (total - R.done) / speed : 0;
-      $('#pb').style.width = pct + '%'; $('#pt').textContent = `${R.cur ? R.cur + ' · ' : ''}${pct.toFixed(0)}% · ${fmtB(R.done)} / ${fmtB(total)} · ${(speed / 1048576).toFixed(1)} MB/s${eta ? ' · ' + _('~{t} left', { t: fmtT(eta) }) : ''} · ${fdone}/${list.length}`;
-      if (now - lastRep > 500) { lastRep = now; st.ws.send({ t: 'prog', fid: 'x', name: R.cur, pct, speed, mode: mode(), fdone, ftotal: list.length, done: false }); } };
+      $('#pb').style.transform = `scaleX(${pct / 100})`; $('#pb').dataset.p = pct.toFixed(1); $('#pt').textContent = `${R.cur ? R.cur + ' · ' : ''}${pct.toFixed(0)}% · ${fmtB(R.done)} / ${fmtB(total)} · ${(speed / 1048576).toFixed(1)} MB/s${eta ? ' · ' + _('~{t} left', { t: fmtT(eta) }) : ''} · ${fdone}/${list.length}`;
+      if (now - lastRep > 700) { lastRep = now; st.ws.send({ t: 'prog', fid: 'x', name: R.cur, pct, speed, mode: mode(), fdone, ftotal: list.length, done: false }); } };
     const iv = setInterval(paint, 250);
     try {
       if (useZip) { R.cur = _('Preparing ZIP on server…'); for (const f of list) await need(f.id); R.cur = _('ZIP handed to your browser’s download manager'); trigger(`/api/s/${token}/zip?ids=${list.map(f => f.id).join(',')}&k=${encodeURIComponent(st.key)}`); R.done = total; fdone = list.length; }
       else for (const f of list) { R.cur = f.name; await downloadFile(f, list.length === 1, R); fdone++; paint(); }
       paint(); clearInterval(iv); const secs = (performance.now() - t0) / 1000;
-      $('#pb').style.width = '100%'; $('#pb').classList.add('done'); $('#pt').innerHTML = `<div class="center view-in">${B.okMark()}<div style="font-weight:700;margin-top:6px">${_('Transfer complete')}</div><div class="sumcard"><div><b>${B.n(list.length, 'file', 'files')}</b><span>${_('received')}</span></div><div><b>${fmtB(total)}</b><span>${_('size')}</span></div><div><b>${secs.toFixed(1)} s</b><span>${_('time')}</span></div><div><b>${(total / Math.max(secs, .1) / 1048576).toFixed(1)} MB/s</b><span>${_('average speed')}</span></div></div></div>`;
+      $('#pb').style.transform = 'scaleX(1)'; $('#pb').dataset.p = '100'; $('#pb').classList.add('done'); $('#pt').innerHTML = `<div class="center view-in">${B.okMark()}<div style="font-weight:700;margin-top:6px">${_('Transfer complete')}</div><div class="sumcard"><div><b>${B.n(list.length, 'file', 'files')}</b><span>${_('received')}</span></div><div><b>${fmtB(total)}</b><span>${_('size')}</span></div><div><b>${secs.toFixed(1)} s</b><span>${_('time')}</span></div><div><b>${(total / Math.max(secs, .1) / 1048576).toFixed(1)} MB/s</b><span>${_('average speed')}</span></div></div></div>`;
       st.ws.send({ t: 'prog', fid: 'x', name: 'Done', pct: 100, speed: 0, mode: mode(), fdone: list.length, ftotal: list.length, bytes: total, secs, done: true });
       addHist({ dir: 'received', count: list.length, size: total, peer: st.peer }); B.fx.beep('done'); B.fx.vibrate(120); B.fx.confetti();
     } catch (e) { clearInterval(iv); console.warn(e); $('#pt').textContent = e.name === 'AbortError' ? _('Cancelled') : _('Failed:') + ' ' + e.message; if (e.name !== 'AbortError') { toast(e.message, 'err'); st.ws.send({ t: 'prog', fid: 'x', name: R.cur, pct: 0, speed: 0, mode: mode(), fdone, ftotal: list.length, done: false, failed: true }); } }

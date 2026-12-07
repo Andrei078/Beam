@@ -47,17 +47,18 @@ function viewHome() {
 /* ---------- chrome: theme, language, settings, install, service worker ---------- */
 B.applyStatic = () => { $$('[data-i18n]').forEach(e => e.textContent = _(e.dataset.i18n)); $$('[data-i18n-ph]').forEach(e => e.placeholder = _(e.dataset.i18nPh)); $$('[data-i18n-title]').forEach(e => { e.title = _(e.dataset.i18nTitle); e.setAttribute('aria-label', e.title); });
   $$('.lang button').forEach(b => b.classList.toggle('on', b.dataset.l === B.lang())); document.title = _('Beam — Send files. Anywhere. Instantly.'); };
-$$('.lang button').forEach(b => b.onclick = () => { if (b.dataset.l === B.lang()) return; B.setLang(b.dataset.l); B.applyStatic(); if (B.busy) toast(_('Language changed — applies to the next screen')); else B.route(); });
+$$('.lang button').forEach(b => b.onclick = async () => { if (b.dataset.l === B.lang()) return; await B.ensureLang(b.dataset.l); B.setLang(b.dataset.l); B.applyStatic(); if (B.busy) toast(_('Language changed — applies to the next screen')); else B.route(); });
 document.body.insertAdjacentHTML('afterbegin', '<div class="orbs" aria-hidden="true"><i></i><i></i><i></i></div>');
 const themeBtn = $('#themeBtn'), paintTheme = () => { themeBtn.innerHTML = ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
 themeBtn.onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; store.set('theme', t); paintTheme(); }; paintTheme();
 $('#settingsBtn').innerHTML = ic('gear');
 const sd = $('#settingsDlg');
+const drawMotionHint = () => { const sys = document.documentElement.dataset.motionSys === '1', m = $('#setMotion').value; $('#motionHint').textContent = sys && m === 'auto' ? _('Your system asks for reduced motion, so animations are gentle. Choose “Full” to see every animation.') : m === 'off' ? _('All animations are off.') : m === 'reduced' ? _('Only gentle fades are used.') : _('Every animation is on. They pause automatically while a transfer runs or when you are idle, to save battery.'); };
 function drawTrusted() { const l = trusted.list(); $('#trustedList').innerHTML = l.length ? l.map(t => `<div class="trusted"><span>${ic('phone')} ${esc(t.name)}</span><button type="button" class="btn ghost sm danger" data-rt="${esc(t.id)}">${_('Remove')}</button></div>`).join('') : `<div class="muted sm">${_('No trusted devices yet. Use “Approve & trust” when someone connects.')}</div>`;
   $$('[data-rt]').forEach(b => b.onclick = () => { trusted.remove(b.dataset.rt); drawTrusted(); }); }
-$('#settingsBtn').onclick = () => { $('#setName').value = B.devName(); $('#setAuto').checked = store.get('auto', false); $('#setPriv').checked = store.get('priv', false); $('#setSound').checked = store.get('sound', true); $('#diagOut').hidden = true; drawTrusted(); sd.showModal(); };
-const saveSettings = () => { store.set('dname', $('#setName').value.trim().slice(0, 40) || B.guessDevice()); store.set('auto', $('#setAuto').checked); store.set('priv', $('#setPriv').checked); store.set('sound', $('#setSound').checked); };
-sd.addEventListener('close', saveSettings); ['setName', 'setAuto', 'setPriv', 'setSound'].forEach(id => { $('#' + id).addEventListener('change', saveSettings); $('#' + id).addEventListener('input', saveSettings); });
+$('#settingsBtn').onclick = () => { $('#setName').value = B.devName(); $('#setAuto').checked = store.get('auto', false); $('#setPriv').checked = store.get('priv', false); $('#setSound').checked = store.get('sound', true); $('#setMotion').value = store.get('motion', 'auto'); drawMotionHint(); $('#diagOut').hidden = true; drawTrusted(); sd.showModal(); };
+const saveSettings = () => { store.set('dname', $('#setName').value.trim().slice(0, 40) || B.guessDevice()); store.set('auto', $('#setAuto').checked); store.set('priv', $('#setPriv').checked); store.set('sound', $('#setSound').checked); store.set('motion', $('#setMotion').value); B.applyMotion(); drawMotionHint(); };
+sd.addEventListener('close', saveSettings); ['setName', 'setAuto', 'setPriv', 'setSound', 'setMotion'].forEach(id => { $('#' + id).addEventListener('change', saveSettings); $('#' + id).addEventListener('input', saveSettings); });
 $('#diagBtn').onclick = async () => {
   const out = $('#diagOut'); out.hidden = false; out.textContent = _('Checking…'); const L = [];
   try { const d = await (await fetch('/api/diag')).json(); L.push('✓ ' + _('Server reachable') + ' (' + d.proto + ', ' + d.host + ')', '  ' + _('Session length') + ': ' + d.ttl + ' s', '  ' + _('Server sees this device as') + ': ' + d.yourIp + ' → ' + d.yourNetwork, '  ' + _('Active transfers') + ': ' + d.activeTransfers + ' (' + _('visible under Nearby') + ': ' + d.visibleOnYourNetwork + ')'); }
@@ -80,7 +81,6 @@ $('#installBtn').onclick = async () => {
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 /* ---------- boot ---------- */
-B.applyStatic();
-fetch('/api/config').then(r => r.json()).then(c => { Object.assign(S.cfg, c); S.ok = true; }).catch(() => { $('#footNote').textContent = _('Server unreachable'); })
+fetch('/api/config').then(r => r.json()).then(c => { Object.assign(S.cfg, c); S.ok = true; }).then(() => B.ready).then(() => B.applyStatic()).catch(() => { $('#footNote').textContent = _('Server unreachable'); })
   .finally(() => { if (S.ok) return B.route(); app.innerHTML = `<div class="card center" style="margin-top:60px;padding:44px 24px"><div class="big-ic">${ic('alert', 'xl')}</div><h2 style="margin:0 0 6px">${_('Can’t reach the Beam server')}</h2><p class="muted">${_('Beam needs its backend. Run <code>npm start</code> in the project folder and open the printed address (for example <b>http://localhost:3000</b>) — don’t open <code>index.html</code> directly or from another static server.')}</p><button class="btn pri" onclick="location.reload()">${_('Retry')}</button></div>`; });
 })();
