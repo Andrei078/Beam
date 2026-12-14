@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Beam — Send files. Anywhere. Instantly.</title>
-<meta name="description" content="Send files between any devices with a QR code, a 6-digit code or a link. Peer-to-peer first. No account. Nothing stored.">
+<meta name="description" content="Send files between any devices with a QR code, a 6-digit code or a link. Peer-to-peer first. No account. Nothing stored unless you choose to.">
 <meta name="theme-color" content="#3f6bff">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
@@ -17,18 +17,20 @@
 <link rel="stylesheet" href="{{CSS}}">
 </head>
 <body>
+<div id="splash" aria-hidden="true"><div class="sp-box"><div class="sp-ring"></div><img src="/icons/icon-192.png" alt="" width="84" height="84"></div><div class="sp-bar"><i></i></div></div>
 <header class="hdr"><div class="wrap hdr-in">
   <a href="/" data-link class="logo"><img src="/icons/logo-64.png" alt="" width="28" height="28" decoding="async"><span>Beam</span></a>
   <nav class="nav"><a href="/#features" data-link data-i18n="Features">Features</a><a href="/#how" data-link data-i18n="How it works">How it works</a></nav>
   <div class="hdr-act">
     <div class="lang" role="group" aria-label="Language"><button data-l="ro">RO</button><button data-l="en">EN</button></div>
     <button class="btn ghost sm" id="installBtn" hidden data-i18n="Install">Install</button>
+    <a class="icon-btn" id="mineBtn" href="/transfers" data-link aria-label="My transfers" data-i18n-title="My transfers"><span class="ico"></span><b id="mineBadge" hidden></b></a>
     <button class="icon-btn" id="settingsBtn" aria-label="Settings" data-i18n-title="Settings"></button>
     <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" data-i18n-title="Switch theme"></button>
   </div>
 </div></header>
 <main id="app" class="wrap"></main>
-<footer class="wrap foot"><span data-i18n="Beam · No accounts · Nothing stored beyond 5 minutes">Beam · No accounts · Nothing stored beyond 5 minutes</span><span id="footNote"></span></footer>
+<footer class="wrap foot"><span data-i18n="Beam · No accounts · Nothing is kept unless you choose “Saved on server”">Beam · No accounts · Nothing is kept unless you choose “Saved on server”</span><span id="footNote"></span></footer>
 <div id="toasts" aria-live="polite"></div>
 <dialog id="settingsDlg"><form method="dialog" class="dlg">
   <h3 data-i18n="Settings">Settings</h3>
@@ -38,6 +40,7 @@
   <label class="row-sw"><span><b data-i18n="Sound and vibration">Sound and vibration</b><small data-i18n="Play a short sound when a device connects or a transfer completes.">Play a short sound when a device connects or a transfer completes.</small></span><input type="checkbox" id="setSound" class="sw"></label>
   <label class="fld"><span data-i18n="Animations">Animations</span><select id="setMotion" class="sel"><option value="auto" data-i18n="Automatic (follow system)">Automatic (follow system)</option><option value="full" data-i18n="Full">Full</option><option value="reduced" data-i18n="Gentle (fades only)">Gentle (fades only)</option><option value="off" data-i18n="Off">Off</option></select><small id="motionHint" class="muted" style="font-weight:400"></small></label>
   <div><b class="sm" data-i18n="My devices (trusted)">My devices (trusted)</b><div id="trustedList"></div></div>
+  <button type="button" class="btn sm" id="install2" hidden data-i18n="Install app">Install app</button>
   <button type="button" class="btn sm" id="diagBtn" data-i18n="Check connection">Check connection</button><pre id="diagOut" class="muted sm" style="white-space:pre-wrap;margin:0" hidden></pre>
   <div class="row gap"><button type="button" class="btn ghost sm" id="clrTrusted" data-i18n="Forget trusted devices">Forget trusted devices</button><button type="button" class="btn ghost sm" id="clrHist" data-i18n="Clear history">Clear history</button></div>
   <button class="btn pri" value="ok" data-i18n="Done">Done</button>

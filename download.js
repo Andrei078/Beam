@@ -1,6 +1,6 @@
 (() => {
 'use strict';
-const B = window.Beam, _ = B._, { $, $$, esc, ic, fmtB, fmtT, store, did, devName, badge, S, addHist, toast, copy, openWS, fcard } = B;
+const B = window.Beam, _ = B._, { $, $$, esc, ic, fmtB, fmtT, fmtDur, fmtDate, store, did, devName, badge, S, addHist, toast, copy, openWS, fcard } = B;
 const app = () => $('#app');
 
 /* ---------- honest status screens ---------- */
@@ -11,17 +11,17 @@ const notFoundView = () => statusView('alert', _('Transfer not found'), _('This 
 B.statusView = statusView;
 
 B.viewDownload = function viewDownload(token) {
-  const st = { ws: null, files: [], sel: new Set(), key: null, rid: null, exp: 0, off: 0, pc: null, dc: null, p2p: 'idle', waits: new Map(), busy: false, ended: false, peer: '', text: '', e2e: false, ck: null, blobs: new Map(), pin: '', mode: 'direct' };
+  const st = { ws: null, files: [], sel: new Set(), key: null, rid: null, exp: 0, off: 0, pc: null, dc: null, p2p: 'idle', stored: false, waits: new Map(), busy: false, ended: false, peer: '', text: '', e2e: false, ck: null, blobs: new Map(), pin: '', mode: 'direct' };
   const BLOB_MAX = (B.isMobile ? 150 : 400) * 1048576, PREVIEW_MAX = 50 * 1048576;
   const saved = (() => { try { return JSON.parse(sessionStorage.getItem('rj:' + token)); } catch { return null; } })();
-  const mode = () => st.p2p === 'open' ? st.mode || 'direct' : st.p2p === 'failed' ? 'server' : 'connecting';
+  const mode = () => st.p2p === 'stored' ? 'server' : st.p2p === 'open' ? st.mode || 'direct' : st.p2p === 'failed' ? 'server' : 'connecting';
   const canShare = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
   B.busy = false;
   app().innerHTML = `<div class="page-t"><div class="skel" style="height:44px;width:60%"></div></div><div class="skel"></div><div class="skel" style="margin-top:10px"></div>`;
 
   /* ---------- 1. is the transfer alive? ---------- */
   fetch('/api/t/' + token).then(async r => {
-    if (r.ok) { const info = await r.json(); st.exp = info.expires; st.off = info.now - Date.now(); st.peer = info.device; st.e2e = !!info.e2e;
+    if (r.ok) { const info = await r.json(); st.exp = info.expires; st.off = info.now - Date.now(); st.peer = info.device; st.e2e = !!info.e2e; st.stored = !!info.stored;
       const m = location.hash.match(/#k=([A-Za-z0-9_-]{20,64})/); if (m && st.e2e && B.hasCrypto) { try { st.ck = await B.e2e.imp(m[1]); } catch {} }
       return info.pin && !saved ? pinView() : connect(); }
     const j = await r.json().catch(() => ({}));
@@ -38,7 +38,7 @@ B.viewDownload = function viewDownload(token) {
   const sendJoin = () => st.ws.send({ t: 'join', token, name: devName(), did, resume: saved, pin: st.pin });
   function connect() {
     st.ws = openWS(onMsg, sendJoin, () => {});
-    st.tick = setInterval(() => { const e = $('#cd'); const t = fmtT((st.exp - Date.now() - st.off) / 1000); if (e && e.textContent !== t) e.textContent = t; }, 1000);
+    st.tick = setInterval(() => { const e = $('#cd'); const t = fmtDur((st.exp - Date.now() - st.off) / 1000); if (e && e.textContent !== t) e.textContent = t; }, 1000);
     document.addEventListener('visibilitychange', onVis);
   }
   function onVis() { if (document.visibilityState === 'visible' && !st.ended) st.ws && st.ws.ensure(); }
@@ -48,17 +48,17 @@ B.viewDownload = function viewDownload(token) {
       case 'pin-wrong': pinView(_('Wrong PIN. Try again.')); break;
       case 'pin-locked': statusView('lock', _('Too many PIN attempts'), _('Wait a few minutes, or ask the sender for a new transfer.')); st.ws.close(); break;
       case 'pending': st.exp = m.expires; st.off = m.now - Date.now(); st.peer = m.device; B.busy = true;
-        app().innerHTML = `<div class="card center view-in" style="margin-top:60px;padding:44px 24px"><div class="radar" aria-hidden="true"><i></i><i></i><i></i><b>${ic('lock', 'lg')}</b></div><h2 style="margin:14px 0 6px">${_('Waiting for approval')}</h2><p class="muted">${_('Ask {d} to tap Approve. The session ends in {t}.', { d: '<b>' + esc(m.device) + '</b>', t: '<b id="cd">' + fmtT((st.exp - Date.now() - st.off) / 1000) + '</b>' })}</p></div>`; break;
-      case 'approved': st.key = m.key; st.rid = m.rid; st.files = m.files; st.peer = m.device; st.desc = m.desc; st.text = m.text || ''; st.e2e = !!m.e2e; st.exp = m.expires; st.off = m.now - Date.now();
+        app().innerHTML = `<div class="card center view-in" style="margin-top:60px;padding:44px 24px"><div class="radar" aria-hidden="true"><i></i><i></i><i></i><b>${ic('lock', 'lg')}</b></div><h2 style="margin:14px 0 6px">${_('Waiting for approval')}</h2><p class="muted">${_('Ask {d} to tap Approve. The session ends in {t}.', { d: '<b>' + esc(m.device) + '</b>', t: '<b id="cd">' + fmtDur((st.exp - Date.now() - st.off) / 1000) + '</b>' })}</p></div>`; break;
+      case 'approved': st.key = m.key; st.rid = m.rid; st.files = m.files; st.peer = m.device; st.desc = m.desc; st.text = m.text || ''; st.e2e = !!m.e2e; st.stored = !!m.stored; if (st.stored) st.p2p = 'stored'; st.exp = m.expires; st.off = m.now - Date.now();
         try { sessionStorage.setItem('rj:' + token, JSON.stringify({ rid: m.rid, key: m.key })); } catch {}
-        if (!st.sel.size) st.files.forEach(f => st.sel.add(f.id));
+        if (!st.sel.size) st.files.forEach(f => (!st.stored || f.ready) && st.sel.add(f.id));
         if (!$('#fl') && !$('#txt')) { page(); if (st.text) { addHist({ dir: 'received', count: 1, size: st.text.length, peer: st.peer, kind: 'text' }); B.fx.beep('done'); } }
-        if (st.files.length && st.p2p !== 'open' && !st.busy) startP2P(); break;
+        if (st.files.length && !st.stored && st.p2p !== 'open' && !st.busy) startP2P(); break;
       case 'extended': st.exp = m.expires; st.off = m.now - Date.now(); toast(_('Session extended by 5 minutes')); break;
       case 'denied': statusView('x', _('Request declined'), _('The sender didn’t approve this device.')); st.ws.close(); break;
       case 'kicked': toast(_('The sender disconnected this device'), 'err'); end(true); break;
       case 'sig': (async () => { try { if (m.d.a) await st.pc.setRemoteDescription(m.d.a); else if (m.d.c) await st.pc.addIceCandidate(m.d.c); } catch {} })(); break;
-      case 'ready': { const w = st.waits.get(m.fid); if (w) { st.waits.delete(m.fid); w.res(); } break; }
+      case 'ready': { const w = st.waits.get(m.fid); if (w) { st.waits.delete(m.fid); w.res(); } const rf = st.files.find(x => x.id === m.fid); if (rf && st.stored && !rf.ready) { rf.ready = true; st.sel.add(rf.id); refreshRow(rf); sync(); } break; }
       case 'unavailable': { const w = st.waits.get(m.fid); if (w) { st.waits.delete(m.fid); w.rej(new Error(_('The sender is offline and this file isn’t available through the server.'))); } break; }
       case 'sender-offline': toast(_('Sender went offline. Direct transfers can’t continue.'), 'err'); break;
       case 'error': toast(_(m.msg), 'err'); break;
@@ -92,13 +92,14 @@ B.viewDownload = function viewDownload(token) {
 
   /* ---------- 3. UI ---------- */
   const selSize = () => st.files.filter(f => st.sel.has(f.id)).reduce((a, f) => a + f.size, 0);
-  const previewable = f => f.size <= PREVIEW_MAX && (/^(image|video|audio)\//.test(f.type) || f.type === 'application/pdf');
+  const previewable = f => (!st.stored || f.ready) && f.size <= PREVIEW_MAX && (/^(image|video|audio)\//.test(f.type) || f.type === 'application/pdf');
   const urlIn = t => { const m = (t || '').match(/https?:\/\/[^\s<>"']+/); if (!m) return ''; try { const u = new URL(m[0]); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch { return ''; } };
-  const rowBtns = f => `${previewable(f) ? `<button class="icon-btn" data-pv="${f.id}" aria-label="${esc(_('Preview'))}" title="${esc(_('Preview'))}">${ic('eye')}</button>` : ''}${canShare && /^(image|video)\//.test(f.type) && f.size <= BLOB_MAX ? `<button class="icon-btn" data-sh="${f.id}" aria-label="${esc(_('Save to Photos'))}" title="${esc(_('Save to Photos'))}">${ic(st.blobs.has(f.id) ? 'share' : 'image')}</button>` : ''}<button class="icon-btn" data-one="${f.id}" aria-label="${esc(_('Download'))}" title="${esc(_('Download this file'))}">${ic('download')}</button><input type="checkbox" class="chk" data-s="${f.id}" ${st.sel.has(f.id) ? 'checked' : ''} aria-label="${esc(_('Select'))}">`;
+  const rowBtns0 = f => `${previewable(f) ? `<button class="icon-btn" data-pv="${f.id}" aria-label="${esc(_('Preview'))}" title="${esc(_('Preview'))}">${ic('eye')}</button>` : ''}${canShare && /^(image|video)\//.test(f.type) && f.size <= BLOB_MAX ? `<button class="icon-btn" data-sh="${f.id}" aria-label="${esc(_('Save to Photos'))}" title="${esc(_('Save to Photos'))}">${ic(st.blobs.has(f.id) ? 'share' : 'image')}</button>` : ''}<button class="icon-btn" data-one="${f.id}" aria-label="${esc(_('Download'))}" title="${esc(_('Download this file'))}">${ic('download')}</button><input type="checkbox" class="chk" data-s="${f.id}" ${st.sel.has(f.id) ? 'checked' : ''} aria-label="${esc(_('Select'))}">`;
+  const rowBtns = f => st.stored && !f.ready ? `<span class="badge" title="${esc(_('The sender is still uploading this file'))}">${ic('loader', 'spin')} ${_('Uploading…')}</span>` : rowBtns0(f);
   function page() {
     window.scrollTo(0, 0);
     const tot = st.files.reduce((a, f) => a + f.size, 0), link = urlIn(st.text);
-    app().innerHTML = `<div class="page-t"><div class="row between wrapf gap"><div><h1>${esc(st.peer)} <span class="muted" style="font-weight:500">${_('is sharing')}</span></h1><p>${st.files.length ? B.n(st.files.length, 'file', 'files') + ' · ' + fmtB(tot) : _('text message')}${st.desc ? ' · ' + esc(st.desc) : ''}</p></div><div class="center"><div class="muted sm">${_('Expires in')}</div><div class="timer" id="cd" style="font-size:28px">${fmtT((st.exp - Date.now() - st.off) / 1000)}</div></div></div></div>
+    app().innerHTML = `<div class="page-t"><div class="row between wrapf gap"><div><h1>${esc(st.peer)} <span class="muted" style="font-weight:500">${_('is sharing')}</span></h1><p>${st.files.length ? B.n(st.files.length, 'file', 'files') + ' · ' + fmtB(tot) : _('text message')}${st.desc ? ' · ' + esc(st.desc) : ''}</p></div><div class="center"><div class="muted sm">${_('Expires in')}</div><div class="timer" id="cd" style="font-size:28px">${fmtDur((st.exp - Date.now() - st.off) / 1000)}</div>${st.stored ? `<div class="muted sm">${_('until {d}', { d: fmtDate(st.exp) })}</div>` : ''}</div></div></div>
     ${st.text ? `<div class="card view-in" id="txt"><div class="row between gap wrapf"><b>${ic('text')} ${_('Message')}</b><div class="row gap"><button class="btn sm" id="tcp">${ic('copy')} ${_('Copy')}</button>${link ? `<a class="btn pri sm" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${ic('external')} ${_('Open link')}</a>` : ''}</div></div><div class="txtcard">${esc(st.text)}</div>${link ? `<div class="muted sm">${_('Only open links from people you trust.')}</div>` : ''}</div>` : ''}
     ${st.files.length ? `<div class="row between wrapf gap" style="margin:6px 0 8px"><span id="conn"></span><label class="row gap sm"><input type="checkbox" class="chk" id="all" checked> ${_('Select all')}</label></div>
     <div id="fl" class="flist">${st.files.map((f, i) => fcard(f, rowBtns(f), f.thumb, i).replace('class="fc"', `class="fc" data-row="${f.id}"`)).join('')}</div>
@@ -116,7 +117,7 @@ B.viewDownload = function viewDownload(token) {
     $$('[data-one]', root).forEach(b => b.onclick = () => run([b.dataset.one])); $$('[data-pv]', root).forEach(b => b.onclick = () => openLB(b.dataset.pv)); $$('[data-sh]', root).forEach(b => b.onclick = () => shareFile(b.dataset.sh, b));
   }
   const refreshRow = f => { const row = $(`[data-row="${f.id}"]`); if (!row) return; const sp = $(':scope > .icon-btn, :scope > .chk', row); $$(':scope > .icon-btn, :scope > .chk', row).forEach(x => x.remove()); row.insertAdjacentHTML('beforeend', rowBtns(f)); bindRows(row); };
-  const head = () => { const e = $('#conn'); if (e) e.innerHTML = badge(mode()) + (st.e2e ? ` <span class="badge ok" title="${esc(_('The relay stores only encrypted data; the key is in the link.'))}">${ic('lock')} ${_('E2E relay')}</span>` : '') + (st.p2p === 'failed' ? ` <span class="muted sm">${_('Direct connection wasn’t possible; using the secure server relay.')}</span>` : '') + (st.e2e && !st.ck && st.p2p === 'failed' ? `<div class="note" style="margin-top:8px">${B.hasCrypto ? _('This transfer uses end-to-end encryption for the relay. Open the sender’s link or scan their QR code (it contains the key) to download.') : _('This transfer’s relay is end-to-end encrypted, but this page isn’t secure (HTTPS), so your browser can’t decrypt. Open the sender’s https:// link, or use a direct connection.')}</div>` : ''); };
+  const head = () => { const e = $('#conn'); if (e) e.innerHTML = badge(mode()) + (st.e2e ? ` <span class="badge ok" title="${esc(_('The relay stores only encrypted data; the key is in the link.'))}">${ic('lock')} ${_('E2E relay')}</span>` : '') + (st.stored ? ` <span class="muted sm">${_('Saved on the server by the sender — available even when their device is off.')}</span>` : st.p2p === 'failed' ? ` <span class="muted sm">${_('Direct connection wasn’t possible; using the secure server relay.')}</span>` : '') + (st.e2e && !st.ck && (st.p2p === 'failed' || st.stored) ? `<div class="note" style="margin-top:8px">${B.hasCrypto ? _('This transfer uses end-to-end encryption for the relay. Open the sender’s link or scan their QR code (it contains the key) to download.') : _('This transfer’s relay is end-to-end encrypted, but this page isn’t secure (HTTPS), so your browser can’t decrypt. Open the sender’s https:// link, or use a direct connection.')}</div>` : ''); };
   function sync() { if (!$('#ssz')) return; $('#ssz').textContent = fmtB(selSize()) + ' ' + _('selected'); $('#scn').textContent = _('{a} of {b} files', { a: st.sel.size, b: st.files.length }); $('#dl').disabled = !st.sel.size || st.busy; $('#zipw').hidden = st.sel.size < 2 || st.e2e; }
 
   /* ---------- 4. download engine ---------- */

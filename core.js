@@ -17,10 +17,13 @@ const P = { // Lucide icon paths
   plus: '<path d="M5 12h14M12 5v14"/>', alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>', camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', text: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>', image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
   left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', share: '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/>', external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-  loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>', timer: '<path d="M10 2h4M12 14l3-3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"/>'
+  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>', list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>', loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>', timer: '<path d="M10 2h4M12 14l3-3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"/>'
 };
 const ic = (n, c = '') => `<svg class="ic ${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const fmtB = b => { if (b < 1024) return b + ' B'; const u = ['KB', 'MB', 'GB', 'TB']; let i = -1; do { b /= 1024; i++; } while (b >= 1024 && i < 3); return b.toFixed(b < 10 ? 2 : 1) + ' ' + u[i]; };
+const fmtDur = s => { s = Math.max(0, Math.floor(s)); const d = s / 86400 | 0, h = s % 86400 / 3600 | 0, m = s % 3600 / 60 | 0;      // 5-minute sessions: mm:ss, long ones: 2 d 03 h
+  return d ? _('{d} d {h} h', { d, h: String(h).padStart(2, '0') }) : s >= 3600 ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const fmtDate = ts => new Date(ts).toLocaleString(B.lang() === 'ro' ? 'ro-RO' : undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const fmtT = s => { s = Math.max(0, Math.ceil(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const store = { get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const UA = navigator.userAgent, isIOS = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), isMobile = /Android|iP(hone|ad|od)/.test(UA) || isIOS;
@@ -65,7 +68,7 @@ let io; const reveal = root => { const els = $$('.rv', root || document); if (!(
   io = io || new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } }), { threshold: .12 }); els.forEach(e => io.observe(e)); };
 const okMark = () => `<svg class="okmark" viewBox="0 0 56 56"><circle cx="28" cy="28" r="26.5"/><path d="M16 29l8 8 16-17"/></svg>`;
 const ring = (id) => `<div class="tring" id="${id}"><svg viewBox="0 0 110 110" width="110" height="110"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3f6bff"/><stop offset="1" stop-color="#8a5cf6"/></linearGradient></defs><circle class="bg" cx="55" cy="55" r="48"/><circle class="fg" cx="55" cy="55" r="48" stroke-dasharray="301.6" stroke-dashoffset="0"/></svg><div class="tx">05:00</div></div>`;
-const setRing = (id, frac, text) => { const e = $('#' + id); if (!e || e._t === text) return; e._t = text; $('.fg', e).style.strokeDashoffset = String(301.6 * (1 - Math.max(0, Math.min(1, frac)))); $('.tx', e).textContent = text; e.classList.toggle('low', frac < .1); };   // only touches the DOM when the second changes
+const setRing = (id, frac, text) => { const e = $('#' + id); if (!e || e._t === text) return; e._t = text; e.classList.toggle('long', text.length > 5); $('.fg', e).style.strokeDashoffset = String(301.6 * (1 - Math.max(0, Math.min(1, frac)))); $('.tx', e).textContent = text; e.classList.toggle('low', frac < .1); };   // only touches the DOM when the second changes
 
 /* ---------- resource saving: pause decorative loops while busy or idle ---------- */
 let _busy = false; Object.defineProperty(B, 'busy', { get: () => _busy, set: v => { _busy = !!v; document.documentElement.toggleAttribute('data-busy', _busy); } });
@@ -116,6 +119,12 @@ const trusted = {
   remove(id) { store.set('trusted', trusted.list().filter(x => x.id !== id)); }, clear() { store.set('trusted', []); }
 };
 
+/* ---------- "My transfers": the owner's keys live only in this browser ---------- */
+const mine = { list: () => store.get('mine', []), save: l => store.set('mine', l),
+  add(e) { const l = mine.list().filter(x => x.sid !== e.sid); l.unshift(e); mine.save(l.slice(0, 60)); },
+  update(sid, p) { mine.save(mine.list().map(x => x.sid === sid ? { ...x, ...p } : x)); }, remove(sid) { mine.save(mine.list().filter(x => x.sid !== sid)); },
+  active: () => mine.list().filter(x => x.expires > Date.now() && !x.ended) };
+
 /* ---------- end-to-end encryption helpers (WebCrypto: needs HTTPS or localhost) ---------- */
 const hasCrypto = !!(window.crypto && crypto.subtle);
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -124,10 +133,25 @@ const e2e = {
   async gen() { const k = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']); return { key: k, b64: b64u(await crypto.subtle.exportKey('raw', k)) }; },
   imp: b64 => crypto.subtle.importKey('raw', unb64u(b64), 'AES-GCM', false, ['decrypt']),
   iv(fileIdx, chunk) { const iv = new Uint8Array(12), v = new DataView(iv.buffer); v.setUint32(0, fileIdx); v.setUint32(8, chunk); return iv; },   // unique per (file, chunk)
+  impEnc: b64 => crypto.subtle.importKey('raw', unb64u(b64), 'AES-GCM', false, ['encrypt', 'decrypt']),   // owner re-imports the key to finish an interrupted upload
   CH: 256 * 1024
 };
 
-Object.assign(B, { $, $$, esc, ic, fmtB, fmtT, store, UA, isIOS, isMobile, guessDevice, did, devName, devIcon, modeLabel, badge, S, base, linkFor, addHist, reduced, toast, notify, copy,
+
+// Upload one file to a STORED transfer, with progress. Plain: one streamed PUT. End-to-end: AES-GCM frames in ~4 MB parts (the server only ever sees ciphertext).
+B.uploadStored = (sess, fid, idx, file, key, onProgress) => {
+  let xhr, stopped = false; const url = p => `/api/s/${sess.token}/${p}/${fid}`;
+  const promise = key ? (async () => {
+    let i = 0, parts = [], n = 0, done = 0; const flush = async last => { const r = await fetch(url('part') + `?i=${i++}&last=${last ? 1 : 0}`, { method: 'PUT', headers: { 'x-sender-key': sess.skey }, body: new Blob(parts) }); parts = []; n = 0; if (!r.ok) throw new Error(r.status); onProgress && onProgress(Math.min(done, file.size)); };
+    for (let o = 0, c = 0; (o < file.size || c === 0) && !stopped; o += e2e.CH, c++) { const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: e2e.iv(idx, c) }, key, await file.slice(o, o + e2e.CH).arrayBuffer())), len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, ct.length);
+      parts.push(len, ct); n += 4 + ct.length; done += Math.min(e2e.CH, file.size - o); if (n >= 4 << 20) await flush(false); }
+    if (!stopped) await flush(true); })()
+  : new Promise((res, rej) => { xhr = new XMLHttpRequest(); xhr.open('PUT', url('up')); xhr.setRequestHeader('x-sender-key', sess.skey);
+      xhr.upload.onprogress = e => onProgress && onProgress(e.loaded); xhr.onload = () => (xhr.status === 204 || xhr.status === 409) ? res() : rej(new Error(String(xhr.status))); xhr.onerror = () => rej(new Error('network')); xhr.onabort = () => rej(new Error('aborted')); xhr.send(file); });
+  return { promise, abort() { stopped = true; xhr && xhr.abort(); } };
+};
+
+Object.assign(B, { $, $$, esc, ic, fmtB, fmtT, fmtDur, fmtDate, mine, store, UA, isIOS, isMobile, guessDevice, did, devName, devIcon, modeLabel, badge, S, base, linkFor, addHist, reduced, toast, notify, copy,
   beep, vibrate, confetti, reveal, okMark, ring, setRing, openWS, thumb, fcard, extOf, trusted, hasCrypto, b64u, unb64u, e2e, ICONS: P });
 B.fx = { beep, vibrate, confetti, reveal };
 })();

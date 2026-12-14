@@ -13,7 +13,7 @@ B.nearbyWidget = function nearbyWidget(box) {
   };
   let etag = '', same = 0;
   const poll = async () => {                                       // paused while the tab is hidden; backs off 4s -> 10s while nothing changes; ETag makes unchanged answers tiny
-    if (stop || document.hidden) return;
+    if (stop || document.hidden) return; clearTimeout(timer);
     try { const r = await fetch('/api/nearby?did=' + did, { headers: etag ? { 'If-None-Match': etag } : {} });
       if (r.status === 304) same++; else { etag = r.headers.get('etag') || ''; draw(r.ok ? await r.json() : []); same = 0; } } catch { draw([]); }
     timer = setTimeout(poll, same > 4 ? 10000 : 4000); };
@@ -21,7 +21,9 @@ B.nearbyWidget = function nearbyWidget(box) {
   document.addEventListener('visibilitychange', onVis);
   box.innerHTML = `<div class="skel"></div>`;
   box.addEventListener('click', e => { const b = e.target.closest('.near'); if (b) B.go('/r/' + b.dataset.t); });
-  poll(); return () => { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVis); };
+  const stopFn = () => { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVis); };
+  stopFn.refresh = async () => { box.classList.add('rfing'); etag = ''; same = 0; await poll(); box.classList.remove('rfing'); };   // manual / pull-to-refresh
+  poll(); return stopFn;
 };
 
 B.viewReceive = function viewReceive() {
@@ -31,10 +33,13 @@ B.viewReceive = function viewReceive() {
     <div id="p-code"><p class="center muted" style="margin:0">${_('Enter the 6-digit code shown on the sender’s screen.')}</p><div class="cbs" id="cbs">${'<input class="cb" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit">'.repeat(6)}</div><div class="err-t" id="cerr"></div></div>
     <div id="p-qr" hidden><video class="vid" id="vid" playsinline muted hidden></video><canvas id="cv" hidden></canvas><div class="center" id="qmsg"><p class="muted">${_('Point your camera at the sender’s QR code.')}</p><button class="btn pri" id="scan">${ic('camera')} ${_('Open camera')}</button></div>
       <div style="margin-top:18px"><div class="muted sm" style="margin-bottom:6px">${_('No camera? Paste the transfer link or code:')}</div><div class="row gap"><input class="field" id="lnk" placeholder="https://…/r/…"><button class="btn" id="lgo">${_('Open')}</button></div></div></div>
-    <div id="p-near" hidden><div id="nb" class="flist"></div></div></div>`;
+    <div id="p-near" hidden><div class="row between" style="margin-bottom:8px"><span class="muted sm">${_('Senders on your network that are ready to share right now.')}</span><button class="icon-btn rf" id="nbrf2" aria-label="${esc(_('Refresh'))}" title="${esc(_('Refresh'))}">${ic('loader')}</button></div><div id="nb" class="flist"></div></div></div>`;
   const tabs = $$('[data-tab]');
   const show = t => { tabs.forEach(b => b.classList.toggle('on', b.dataset.tab === t)); ['code', 'qr', 'near'].forEach(k => $('#p-' + k).hidden = k !== t); if (t !== 'qr') stopCam(); if (t === 'near' && !nearOn) { nearOn = true; stopNear = B.nearbyWidget($('#nb')); } if (t === 'code') $$('.cb')[0].focus(); };
   tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
+  const spinRefresh = async btn => { btn.classList.add('spinning'); const t0 = Date.now(); try { await stopNear.refresh(); } catch {} const w = 500 - (Date.now() - t0); if (w > 0) await new Promise(r => setTimeout(r, w)); btn.classList.remove('spinning'); };
+  $('#nbrf2').onclick = e => nearOn && spinRefresh(e.currentTarget);
+  B.refresher = () => nearOn && stopNear.refresh ? stopNear.refresh() : Promise.resolve();
   const boxes = $$('.cb'), cbs = $('#cbs');
   async function lookup(code) {
     $('#cerr').textContent = ''; cbs.classList.remove('bad');
@@ -71,6 +76,6 @@ B.viewReceive = function viewReceive() {
       requestAnimationFrame(tick); };
     tick();
   };
-  return () => { stopCam(); stopNear(); };
+  return () => { stopCam(); stopNear(); B.refresher = null; };
 };
 })();

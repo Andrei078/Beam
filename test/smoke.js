@@ -1,4 +1,4 @@
-process.env.SESSION_TTL_SECONDS = '4'; process.env.TMP_DIR = require('os').tmpdir() + '/beam-test'; process.env.MAX_FILE_MB = '5';
+process.env.SESSION_TTL_SECONDS = '4'; process.env.TMP_DIR = require('os').tmpdir() + '/beam-test'; process.env.DATA_DIR = require('os').tmpdir() + '/beam-smoke-data'; process.env.MAX_FILE_MB = '5';
 const assert = require('assert'), fs = require('fs'), WebSocket = require('ws');
 const { server, sessions } = require('../server');
 setTimeout(() => { console.error('TIMEOUT'); process.exit(2); }, 30000).unref();

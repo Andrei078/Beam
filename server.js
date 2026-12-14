@@ -18,8 +18,14 @@ const ICE = [];
 if ((E.STUN_URLS ?? 'stun:stun.l.google.com:19302').trim()) ICE.push({ urls: (E.STUN_URLS ?? 'stun:stun.l.google.com:19302').split(',').map(s => s.trim()) });
 if (E.TURN_URL) ICE.push({ urls: E.TURN_URL.split(','), username: E.TURN_USERNAME, credential: E.TURN_CREDENTIAL });
 
-fs.rmSync(TMP, { recursive: true, force: true });                 // nothing survives a restart
+fs.rmSync(TMP, { recursive: true, force: true });                 // live (5-minute) transfers: nothing survives a restart
 fs.mkdirSync(TMP, { recursive: true, mode: 0o700 });
+// "Stored" transfers (up to 7 days, work while the sender is offline): kept on disk until they expire, and survive restarts.
+const DATA = E.DATA_DIR ? path.resolve(E.DATA_DIR) : path.join(__dirname, 'data');
+const ALLOW_STORED = E.ALLOW_STORED !== '0';
+const STORE_MAX_MS = Math.min(7, +E.MAX_STORE_DAYS || 7) * 864e5, STORE_MIN_MS = +E.STORED_MIN_MS || 300000;
+const MAX_STORED_TOTAL = (+E.MAX_STORED_MB || 20480) * 1048576;
+fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
 
 const rnd = n => crypto.randomBytes(n).toString('base64url');
 const safeEq = (a, b) => { a = Buffer.from(String(a)); b = Buffer.from(String(b)); return a.length === b.length && crypto.timingSafeEqual(a, b); };
@@ -49,7 +55,7 @@ const send = (ws, o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(
 const buckets = new Map();
 const hit = (k, max, win) => { const n = Date.now(); let b = buckets.get(k); if (!b || b.r < n) { b = { c: 0, r: n + win }; buckets.set(k, b); } return ++b.c <= max; };
 setInterval(() => { const n = Date.now(); for (const [k, b] of buckets) if (b.r < n) buckets.delete(k); }, 60000).unref();
-const pub = f => ({ id: f.id, name: f.name, size: f.size, type: f.type, thumb: f.thumb });
+const pub = f => ({ id: f.id, name: f.name, size: f.size, type: f.type, thumb: f.thumb, ready: f.state === 'ready' });
 const cd = n => `attachment; filename="${n.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(n)}`;
 
 function newCode() {
@@ -60,7 +66,7 @@ function newCode() {
 /* ---------- session lifecycle ---------- */
 function expire(s, reason = 'expired') {
   if (!sessions.delete(s.sid)) return;
-  byToken.delete(s.token); byCode.delete(s.code); clearTimeout(s.timer);
+  byToken.delete(s.token); byCode.delete(s.code); clearTimeout(s.timer); clearTimeout(s._pt);
   tombs.set(s.token, { reason, at: Date.now() }); tombs.set(s.sid, { reason, at: Date.now() }); codeTombs.set(s.code, { at: Date.now() });
   log(`session ${s.sid.slice(0, 6)} ended (${reason}) — ${s.recips.size} recipient(s)`);
   const msg = { t: 'expired', reason };
@@ -81,7 +87,9 @@ function createSession(ws, req, m) {
   if (!Array.isArray(m.files)) m.files = [];
   if ((!m.files.length && !text.trim()) || m.files.length > MAX_FILES) throw new Error(`Select 1–${MAX_FILES} files.`);
   const pin = String(m.pin || ''); if (pin && !/^\d{4,8}$/.test(pin)) throw new Error('PIN must be 4–8 digits.');
-  const sid = rnd(12), dir = path.join(TMP, sid), files = new Map(); let total = 0;
+  const stored = !!m.stored; if (stored && !ALLOW_STORED) throw new Error('Storing transfers on the server is disabled here.');
+  let duration = TTL; if (stored) { duration = Math.round(Number(m.duration)); if (!Number.isFinite(duration) || duration < STORE_MIN_MS || duration > STORE_MAX_MS) throw new Error('Invalid duration.'); }
+  const sid = rnd(12), dir = path.join(stored ? DATA : TMP, sid), files = new Map(); let total = 0;
   m.files.forEach(f => {
     const size = Number(f.size);
     if (!Number.isFinite(size) || size < 0) throw new Error('Invalid file size.');
@@ -92,35 +100,72 @@ function createSession(ws, req, m) {
     files.set(id, { id, name: safeName(f.name), size, type, thumb, state: 'none', path: null });
   });
   if (total > MAX_SESSION) throw new Error('Total size exceeds the session limit.');
+  if (stored && storedBytes() + total > MAX_STORED_TOTAL) throw new Error('The server’s storage for long transfers is full. Try again later or send less data.');
   fs.mkdirSync(dir, { mode: 0o700 });
   const s = {
-    sid, token: crypto.randomBytes(16).toString('hex'), code: newCode(), skey: rnd(24), expires: Date.now() + TTL, dir, files, recips: new Map(),
-    text, e2e: !!m.e2e, created: Date.now(), maxExp: Date.now() + 30 * 60000,
+    sid, token: crypto.randomBytes(16).toString('hex'), code: newCode(), skey: rnd(24), expires: Date.now() + duration, dir, files, recips: new Map(), stored, downloads: new Map(),
+    text, e2e: !!m.e2e, created: Date.now(), maxExp: Date.now() + (stored ? STORE_MAX_MS : 30 * 60000),
     pinSalt: pin ? rnd(8) : '', pinHash: '',
     name: clean(m.name, 40) || deviceType(req.headers['user-agent']), type: deviceType(req.headers['user-agent']),
     desc: clean(m.desc, 120), visible: m.visible !== false, net: netKey(ipOf(req)), did: clean(m.did, 64), sender: ws
   };
   if (pin) s.pinHash = crypto.scryptSync(pin, s.pinSalt, 32).toString('base64url');
-  s.timer = setTimeout(() => expire(s), TTL);
-  sessions.set(sid, s); byToken.set(s.token, s); byCode.set(s.code, s);
-  log(`session ${sid.slice(0, 6)} created by ${s.type} @ ${ipOf(req)} (net ${s.net}): code ${s.code}, ${files.size} file(s), ${s.visible ? 'visible' : 'private'}, expires in ${TTL / 1000}s`);
+  s.noCode = stored && (!pin || s.e2e);               // a 6-digit code is guessable: for week-long transfers it is only allowed together with a PIN (and never with E2E, which needs the link's key)
+  s.timer = setTimeout(() => expire(s), Math.min(duration, 2 ** 31 - 1));
+  sessions.set(sid, s); byToken.set(s.token, s); if (!s.noCode) byCode.set(s.code, s);
+  if (stored) persistNow(s);
+  log(`session ${sid.slice(0, 6)} created by ${s.type} @ ${ipOf(req)} (net ${s.net}): ${stored ? 'STORED ' + Math.round(duration / 3600000 * 10) / 10 + ' h' : 'live'}, code ${s.noCode ? '(disabled)' : s.code}, ${files.size} file(s), ${s.visible ? 'visible' : 'private'}, expires in ${Math.round(duration / 1000)}s`);
   ws.ctx = { s, role: 'sender' };
   return s;
 }
 
-function approvedPayload(s, r) { return { t: 'approved', rid: r.rid, key: r.key, files: [...s.files.values()].map(pub), text: s.text, e2e: s.e2e, device: s.name, desc: s.desc, expires: s.expires, now: Date.now() }; }
+/* ---------- stored transfers: quota, persistence, statistics ---------- */
+const storedBytes = () => { let t = 0; for (const x of sessions.values()) if (x.stored) for (const f of x.files.values()) t += f.size; return t; };
+function metaOf(s) { return { sid: s.sid, token: s.token, code: s.code, skey: s.skey, created: s.created, expires: s.expires, maxExp: s.maxExp, name: s.name, type: s.type, desc: s.desc, visible: false, did: s.did, net: s.net,
+  text: s.text, e2e: s.e2e, noCode: s.noCode, pinSalt: s.pinSalt, pinHash: s.pinHash, stored: true,
+  files: [...s.files.values()].map(f => ({ id: f.id, name: f.name, size: f.size, type: f.type, thumb: f.thumb, state: f.state === 'ready' ? 'ready' : 'none' })),
+  downloads: [...s.downloads.values()].map(d => ({ key: d.key, name: d.name, device: d.device, at: d.at, n: d.n, bytes: d.bytes, files: [...d.files] })) }; }
+function persistNow(s) { try { const f = path.join(s.dir, 'meta.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(metaOf(s)), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); } catch {} }
+function persist(s) { if (!s.stored || s._pt) return; s._pt = setTimeout(() => { s._pt = null; if (sessions.has(s.sid)) persistNow(s); }, 400); }
+function loadStored() {
+  let n = 0;
+  for (const d of fs.readdirSync(DATA)) { const dir = path.join(DATA, d);
+    try { const m = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+      if (!m.sid || m.expires <= Date.now()) { fs.rmSync(dir, { recursive: true, force: true }); continue; }
+      const files = new Map(); for (const f of m.files) { const p = path.join(dir, f.id); let ok = f.state === 'ready' && fs.existsSync(p); if (!ok) fs.rmSync(p, { force: true }); files.set(f.id, { ...f, state: ok ? 'ready' : 'none', path: ok ? p : null }); }
+      const s = { ...m, dir, files, recips: new Map(), sender: null, downloads: new Map((m.downloads || []).map(x => [x.key, { ...x, files: new Set(x.files) }])) };
+      s.timer = setTimeout(() => expire(s), Math.min(s.expires - Date.now(), 2 ** 31 - 1)); sessions.set(s.sid, s); byToken.set(s.token, s); if (!s.noCode) byCode.set(s.code, s); n++;
+    } catch { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} } }
+  if (n) log(`restored ${n} stored transfer(s) from ${DATA}`);
+}
+// who downloaded: unique people (device id, else connection id) that completed at least one file
+function record(s, r, names, bytes, n) {
+  const key = r.did || r.rid; let d = s.downloads.get(key); if (!d) { d = { key, name: r.name, device: r.device, at: Date.now(), n: 0, bytes: 0, files: new Set() }; s.downloads.set(key, d); }
+  d.at = Date.now(); d.n += n; d.bytes += bytes; names.forEach(x => d.files.add(x)); send(s.sender, { t: 'stats', ...statsOf(s) }); persist(s);
+}
+const statsOf = s => ({ people: s.downloads.size, files: [...s.downloads.values()].reduce((a, d) => a + d.n, 0), log: [...s.downloads.values()].sort((a, b) => b.at - a.at).slice(0, 50).map(d => ({ name: d.name, device: d.device, at: d.at, n: d.n, bytes: d.bytes, files: [...d.files].slice(0, 20) })) });
+function extendSession(s, ms) {
+  if (s.expires + ms > s.maxExp) return s.stored ? 'Maximum duration (7 days) reached.' : 'Maximum session length (30 minutes) reached.';
+  s.expires += ms; clearTimeout(s.timer); s.timer = setTimeout(() => expire(s), Math.min(s.expires - Date.now(), 2 ** 31 - 1)); persist(s); log(`session ${s.sid.slice(0, 6)} extended by ${Math.round(ms / 60000)} min`);
+  const e = { t: 'extended', expires: s.expires, now: Date.now() }; send(s.sender, e); s.recips.forEach(x => send(x.ws, e)); return null;
+}
+const viewOf = s => ({ sid: s.sid, found: true, token: s.token, stored: !!s.stored, created: s.created, expires: s.expires, maxExp: s.maxExp, now: Date.now(), codeEnabled: !s.noCode, code: s.noCode ? null : s.code, pin: !!s.pinHash, e2e: !!s.e2e,
+  files: [...s.files.values()].map(f => ({ id: f.id, name: f.name, size: f.size, state: f.state })), stats: statsOf(s), online: !!s.sender, recipients: s.recips.size, text: !!s.text });
+loadStored();
+
+function approvedPayload(s, r) { return { t: 'approved', rid: r.rid, key: r.key, files: [...s.files.values()].map(pub), text: s.text, e2e: s.e2e, stored: !!s.stored, senderOnline: !!s.sender, device: s.name, desc: s.desc, expires: s.expires, now: Date.now() }; }
 
 function onMessage(ws, req, m) {
   const c = ws.ctx;
   if (m.t === 'create' && !c) {
     try { const s = createSession(ws, req, m);
-      send(ws, { t: 'created', sid: s.sid, token: s.token, code: s.code, skey: s.skey, expires: s.expires, now: Date.now(), ids: [...s.files.keys()] });
+      send(ws, { t: 'created', sid: s.sid, token: s.token, code: s.code, codeEnabled: !s.noCode, stored: s.stored, skey: s.skey, expires: s.expires, maxExp: s.maxExp, now: Date.now(), ids: [...s.files.keys()] });
     } catch (e) { send(ws, { t: 'error', msg: e.message }); } return;
   }
   if (m.t === 'resume' && !c) {
     const s = sessions.get(String(m.sid)); if (!s || s.expires <= Date.now() || !safeEq(m.skey, s.skey)) return send(ws, { t: 'expired', reason: s ? 'expired' : (gone(m.sid) ? gone(m.sid).reason : 'lost') });
     s.sender = ws; ws.ctx = { s, role: 'sender' };
-    send(ws, { t: 'resumed', expires: s.expires, now: Date.now(), recips: [...s.recips.values()].map(r => ({ rid: r.rid, name: r.name, device: r.device, did: r.did, status: r.status })) });
+    send(ws, { t: 'resumed', expires: s.expires, now: Date.now(), stored: s.stored, stats: statsOf(s), files: [...s.files.values()].map(f => ({ id: f.id, state: f.state })), recips: [...s.recips.values()].map(r => ({ rid: r.rid, name: r.name, device: r.device, did: r.did, status: r.status })) });
     s.files.forEach(f => f.state === 'requested' && send(ws, { t: 'upload', fid: f.id })); return;
   }
   if (m.t === 'join' && !c) {
@@ -130,9 +175,11 @@ function onMessage(ws, req, m) {
     if (old && old.key && safeEq(m.resume.key, old.key)) { old.ws = ws; old.status = 'approved'; ws.ctx = { s, role: 'recip', rid: old.rid }; send(ws, approvedPayload(s, old)); send(s.sender, { t: 'status', rid: old.rid, status: 'approved' }); return; }
     const finishJoin = () => {
       if (ws.readyState !== 1 || ws.ctx || !live(String(m.token))) return;
-      if (s.recips.size >= 20) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
+      if (s.stored) for (const [k, x] of s.recips) if (s.recips.size >= 400 && x.status === 'left') s.recips.delete(k);
+      if (s.recips.size >= (s.stored ? 500 : 20)) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
           const r = { rid: rnd(9), ws, name: clean(m.name, 40) || 'Device', device: deviceType(req.headers['user-agent']), did: clean(m.did, 64), status: 'pending', key: null };
     s.recips.set(r.rid, r); ws.ctx = { s, role: 'recip', rid: r.rid };
+    if (s.stored) { r.status = 'approved'; r.key = rnd(18); send(ws, approvedPayload(s, r)); send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did, auto: true }); return; }
     send(ws, { t: 'pending', rid: r.rid, device: s.name, expires: s.expires, now: Date.now() });
     send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did });
     };
@@ -158,9 +205,7 @@ function onMessage(ws, req, m) {
       case 'kick': if (r) { send(r.ws, { t: 'kicked' }); s.recips.delete(r.rid); try { r.ws && r.ws.close(); } catch {} } break;
       case 'sig': if (r && r.status === 'approved' && m.d && typeof m.d === 'object') send(r.ws, { t: 'sig', d: m.d }); break;
       case 'cancel': expire(s, 'cancelled'); break;
-      case 'extend': { if (s.expires + 300000 > s.maxExp) { send(ws, { t: 'error', msg: 'Maximum session length (30 minutes) reached.' }); break; }
-        s.expires += 300000; clearTimeout(s.timer); s.timer = setTimeout(() => expire(s), s.expires - Date.now()); log(`session ${s.sid.slice(0, 6)} extended by 5 min`);
-        const e = { t: 'extended', expires: s.expires, now: Date.now() }; send(s.sender, e); s.recips.forEach(x => send(x.ws, e)); break; }
+      case 'extend': { const ms = s.stored && m.ms === 86400000 ? 86400000 : 300000, er = extendSession(s, ms); if (er) send(ws, { t: 'error', msg: er }); break; }
     }
   } else {
     const r = s.recips.get(c.rid); if (!r || r.status !== 'approved') return;
@@ -170,7 +215,8 @@ function onMessage(ws, req, m) {
         if (f.state === 'ready') send(ws, { t: 'ready', fid: f.id });
         else if (f.state === 'none') { if (!s.sender) send(ws, { t: 'unavailable', fid: f.id }); else { f.state = 'requested'; send(s.sender, { t: 'upload', fid: f.id }); } }
         break; }
-      case 'prog': send(s.sender, { t: 'prog', rid: r.rid, fid: String(m.fid || '').slice(0, 12), name: clean(m.name, 100), pct: Math.min(100, Math.max(0, +m.pct || 0)), speed: Math.max(0, +m.speed || 0),
+      case 'prog': if (m.done && m.fid === 'x' && +m.fdone === +m.ftotal && m.mode !== 'server') record(s, r, [], Math.max(0, +m.bytes || 0), Math.max(1, +m.ftotal || 1));
+        send(s.sender, { t: 'prog', rid: r.rid, fid: String(m.fid || '').slice(0, 12), name: clean(m.name, 100), pct: Math.min(100, Math.max(0, +m.pct || 0)), speed: Math.max(0, +m.speed || 0),
         mode: ['direct', 'local', 'relay', 'server', 'connecting'].includes(m.mode) ? m.mode : 'connecting', fdone: +m.fdone || 0, ftotal: +m.ftotal || 0, bytes: Math.max(0, +m.bytes || 0), secs: Math.max(0, +m.secs || 0), done: !!m.done, failed: !!m.failed }); break;
     }
   }
@@ -202,7 +248,7 @@ app.get('/api/health', (q, r) => r.json({ ok: true, sessions: sessions.size, ttl
 app.get('/api/config', (req, res) => {
   const lan = [];
   if (isLocalHost(req.hostname)) for (const l of Object.values(os.networkInterfaces())) for (const a of l || []) if (a.family === 'IPv4' && !a.internal) lan.push(`${req.protocol}://${a.address}:${PORT}`);
-  res.json({ ttl: TTL, maxFile: MAX_FILE, maxSession: MAX_SESSION, maxFiles: MAX_FILES, ice: ICE, lan, publicUrl: PUBLIC, now: Date.now() });
+  res.json({ ttl: TTL, maxFile: MAX_FILE, maxSession: MAX_SESSION, maxFiles: MAX_FILES, ice: ICE, lan, publicUrl: PUBLIC, now: Date.now(), stored: { allowed: ALLOW_STORED, min: STORE_MIN_MS, max: STORE_MAX_MS } });
 });
 
 app.get('/api/code/:code', (req, res) => {
@@ -218,15 +264,28 @@ app.get('/api/t/:token', (req, res) => {
   const s = live(req.params.token);
   if (!s) { const g = gone(req.params.token) || (byToken.has(String(req.params.token).toLowerCase()) && { reason: 'expired' });
     return g ? res.status(410).json({ error: 'expired', reason: g.reason }) : res.status(404).json({ error: 'unknown' }); }
-  res.json({ device: s.name, expires: s.expires, now: Date.now(), pin: !!s.pinHash, e2e: s.e2e });
+  res.json({ device: s.name, expires: s.expires, now: Date.now(), pin: !!s.pinHash, e2e: s.e2e, stored: !!s.stored });
 });
 
 app.get('/api/nearby', (req, res) => {
   const k = netKey(ipOf(req)), did = String(req.query.did || ''), n = Date.now();
-  res.json([...sessions.values()].filter(s => s.visible && s.net === k && s.expires > n && s.did !== did)
+  res.json([...sessions.values()].filter(s => !s.stored && s.visible && s.net === k && s.expires > n && s.did !== did)
     .map(s => ({ token: s.token, name: s.name, type: s.type, desc: s.desc, count: s.files.size, expires: s.expires })));
 });
 
+const jsonBody = express.json({ limit: '32kb' });
+const owned = (it, res) => { const s = sessions.get(String((it && it.sid) || '')); return s && s.expires > Date.now() && safeEq((it && it.skey) || '', s.skey) ? s : null; };
+app.post('/api/my', jsonBody, (req, res) => {       // status of the caller's own transfers (authenticated per item with its secret key)
+  if (!hit('my:' + ipOf(req), 120, 60000)) return res.status(429).json({ error: 'rate_limited' });
+  const items = Array.isArray(req.body && req.body.items) ? req.body.items.slice(0, 60) : [];
+  res.json(items.map(it => { const s = owned(it, res); if (s) return viewOf(s); const g = gone(String((it && it.sid) || '')); return { sid: String((it && it.sid) || '').slice(0, 20), found: false, reason: g ? g.reason : 'unknown' }; }));
+});
+app.post('/api/my/cancel', jsonBody, (req, res) => { const s = owned(req.body, res); if (!s) return res.status(404).json({ error: 'not_found' }); expire(s, 'cancelled'); res.json({ ok: true }); });   // deletes files immediately
+app.post('/api/my/extend', jsonBody, (req, res) => {
+  const s = owned(req.body, res); if (!s) return res.status(404).json({ error: 'not_found' }); const ms = +req.body.ms;
+  if (!(s.stored ? [3600000, 86400000] : [300000]).includes(ms)) return res.status(400).json({ error: 'bad_duration' });
+  const er = extendSession(s, ms); res.json(er ? { ok: false, error: er } : { ok: true, expires: s.expires, now: Date.now() });
+});
 app.get('/api/qr.png', async (req, res) => {
   const u = String(req.query.u || '');
   if (!/^https?:\/\/[^/\s]{1,100}\/r\/[A-Za-z0-9_-]{16,40}(#k=[A-Za-z0-9_-]{20,64})?$/.test(u)) return res.sendStatus(400);
@@ -248,7 +307,7 @@ app.put('/api/s/:token/up/:fid', (req, res) => {
   req.on('aborted', fail); out.on('error', fail);
   out.on('finish', () => {
     if (done) return; if (n !== f.size) { fail(); return res.sendStatus(400); }
-    done = true; f.state = 'ready'; f.path = p; s.recips.forEach(r => r.status === 'approved' && send(r.ws, { t: 'ready', fid: f.id })); res.sendStatus(204);
+    done = true; f.state = 'ready'; f.path = p; s.recips.forEach(r => r.status === 'approved' && send(r.ws, { t: 'ready', fid: f.id })); persist(s); res.sendStatus(204);
   });
   req.pipe(out);
 });
@@ -267,7 +326,7 @@ app.put('/api/s/:token/part/:fid', (req, res) => {
   req.on('aborted', () => abort(f, s));
   req.on('end', () => { if (f.state !== 'uploading') return; f.nextPart++;
     if (!last) return res.sendStatus(204);
-    f.out.end(() => { f.state = 'ready'; f.out = null; s.recips.forEach(r => r.status === 'approved' && send(r.ws, { t: 'ready', fid: f.id })); res.sendStatus(204); }); });
+    f.out.end(() => { f.state = 'ready'; f.out = null; s.recips.forEach(r => r.status === 'approved' && send(r.ws, { t: 'ready', fid: f.id })); persist(s); res.sendStatus(204); }); });
   req.pipe(f.out, { end: false });
 });
 function abort(f, s) { if (f.state !== 'uploading') return; try { f.out && f.out.destroy(); } catch {} f.out = null; fs.rm(f.path || '', { force: true }, () => {}); f.state = 'none'; s.recips.forEach(r => send(r.ws, { t: 'unavailable', fid: f.id })); }
@@ -281,7 +340,8 @@ app.get('/api/s/:token/f/:fid', (req, res) => {
   const a = authRecipient(req, res); if (!a) return;
   const f = a.s.files.get(req.params.fid); if (!f || f.state !== 'ready') return res.sendStatus(404);
   res.set({ 'Content-Disposition': cd(f.name), 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' });
-  res.on('finish', () => res.statusCode < 300 && send(a.s.sender, { t: 'dl', rid: a.r.rid, name: f.name }));
+  res.on('finish', () => { if (res.statusCode >= 300) return; const cr = String(res.getHeader('Content-Range') || '').match(/-(\d+)\/(\d+)$/);   // count only complete deliveries (a final ranged chunk counts too)
+    if (res.statusCode === 200 || (cr && +cr[1] === +cr[2] - 1)) { send(a.s.sender, { t: 'dl', rid: a.r.rid, name: f.name }); record(a.s, a.r, [f.name], f.size, 1); } });
   res.sendFile(f.path, { dotfiles: 'allow' });
 });
 app.get('/api/s/:token/zip', (req, res) => {
@@ -292,7 +352,7 @@ app.get('/api/s/:token/zip', (req, res) => {
   res.set({ 'Content-Disposition': cd('Beam-files.zip'), 'Content-Type': 'application/zip', 'Cache-Control': 'no-store' });
   const z = archiver('zip', { store: true }), used = new Set(); z.on('error', () => res.destroy()); z.pipe(res);
   list.forEach(f => { let nm = f.name, i = 1; while (used.has(nm)) nm = f.name.replace(/(\.[^.]*)?$/, ` (${i++})$1`); used.add(nm); z.file(f.path, { name: nm }); });
-  res.on('finish', () => send(a.s.sender, { t: 'dl', rid: a.r.rid, name: 'ZIP archive (' + list.length + ' files)' }));
+  res.on('finish', () => { send(a.s.sender, { t: 'dl', rid: a.r.rid, name: 'ZIP archive (' + list.length + ' files)' }); record(a.s, a.r, list.map(f => f.name), list.reduce((x, f) => x + f.size, 0), list.length); });
   z.finalize();
 });
 
@@ -320,7 +380,7 @@ app.get('/manifest.webmanifest', (q, r) => serveAsset(q, r, path.join(ROOT, 'man
 app.get('/dist/:f', (q, r) => /^[\w.-]+\.(js|css)$/.test(q.params.f) ? serveAsset(q, r, path.join(ROOT, 'dist', q.params.f), q.params.f.endsWith('.css') ? 'text/css; charset=utf-8' : JS, 'public, max-age=31536000, immutable') : r.sendStatus(404));   // content-hashed => cache forever
 app.get('/icons/:f', (q, r) => /^[\w.-]+\.png$/.test(q.params.f) ? serveAsset(q, r, path.join(ROOT, 'icons', q.params.f), 'image/png', 'public, max-age=604800', false) : r.sendStatus(404));
 app.post('/share', (q, r) => r.redirect(303, '/send'));   // normally intercepted by the service worker (Android share target)
-app.get(['/', '/send', '/receive', '/r/:token'], (q, r) => serveAsset(q, r, path.join(ROOT, 'index.html'), 'text/html; charset=utf-8', NOCACHE));
+app.get(['/', '/send', '/receive', '/transfers', '/r/:token'], (q, r) => serveAsset(q, r, path.join(ROOT, 'index.html'), 'text/html; charset=utf-8', NOCACHE));
 app.use((q, r) => r.status(404).send('Not found'));
 
 /* ---------- server + WebSocket ---------- */

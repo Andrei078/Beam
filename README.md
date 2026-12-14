@@ -14,7 +14,7 @@ Install **Node.js 18+ (LTS)** from https://nodejs.org once, then:
 Dependencies are already bundled in `node_modules`. The site must be opened through the running server — it can't be hosted on static hosts (GitHub Pages, Netlify static, etc.) or opened as a file. To put it on the internet, run it on any Node/Docker host (VPS, Fly.io, Railway, Render) behind HTTPS and set `TRUST_PROXY=1`.
 
 
-No accounts. No permanent storage. Every session dies after exactly 5 minutes (server-enforced).
+No accounts. By default a transfer is direct and dies after exactly 5 minutes (server-enforced). Optionally you can **save a transfer on the server for up to 7 days** (see below).
 
 ## Run
 ```bash
@@ -62,6 +62,30 @@ camera scanning, PWA install & share target, end-to-end encryption, screen wake-
 
 ### Honest limits
 Larger DataChannel chunks (up to 256 KB) are used; parallel channels were not added (they share one SCTP association, so they rarely help). PDF/video preview depends on the browser's built-in viewer. E2E relay downloads are held in memory (≈150 MB mobile / 400 MB desktop). Transfers still need the page open; nothing was verified on physical iOS/Android hardware (see Tests).
+
+## Saved transfers (up to 7 days) and "My transfers"
+In *Send* choose **Saved on server · up to 7 days** and pick 1 h / 6 h / 24 h / 3 d / 7 d or a custom duration (never more than 7 days; the server enforces it).
+- Files are uploaded to the server right away (with a progress card). When the upload is done you can **close the page**: recipients can download any time until the expiry, **even when your device is off**, with **no approval** (the sender is usually offline).
+- **Who downloaded**: the server counts unique people (device) that completed at least one file, plus total file downloads, and keeps a log (who, device, when, how much). It is shown live on the send screen and in **My transfers**.
+- **My transfers** (list icon in the header, `/transfers`): countdown, "N people downloaded", details, copy link / code, QR, **+1 day** (up to 7 days in total), and **Cancel and delete now** (two taps) which removes the files from the server disk immediately. If an upload was interrupted you can **Continue upload** by choosing the same files again. The owner keys live only in this browser's storage.
+- **Security choices**: access is by the 128-bit link/QR (like WeTransfer). The 6-digit code is guessable, so for week-long transfers it is **disabled unless you set a PIN**, and always disabled with end-to-end encryption (needs the link's key). Stored transfers are never listed under *Nearby*. Optional PIN (scrypt, rate-limited) and optional end-to-end encryption (HTTPS) work as before — with E2E the server only holds ciphertext.
+- **Persistence**: transfer data lives in `DATA_DIR` (default `./data`), survives server restarts, and expired data is purged at start-up and by the 2-second sweeper. Mount it as a volume in Docker (`-v beam-data:/app/data`).
+- Operators can limit it with `ALLOW_STORED=0`, `MAX_STORE_DAYS` (≤ 7), `MAX_STORED_MB` (total disk quota, default 20 GB) — see the table below.
+- Not private by default: unless you enable E2E, files sit unencrypted on the server disk until they expire — the UI says so before you start.
+
+### New env vars
+| Var | Default | Meaning |
+|---|---|---|
+| `DATA_DIR` | `./data` | where stored transfers live (keep it on persistent storage) |
+| `ALLOW_STORED` | 1 | set 0 to disable saved transfers entirely |
+| `MAX_STORE_DAYS` | 7 | longest allowed duration (cannot exceed 7) |
+| `MAX_STORED_MB` | 20480 | total disk quota for saved transfers |
+| `STORED_MIN_MS` | 300000 | shortest allowed duration (testing) |
+
+## Look & feel additions
+- **Launch / refresh animation**: a branded splash (logo pulse + ring) shows while the app starts or the page is refreshed, then fades out. On touch screens there is **custom pull-to-refresh** (home, receive, my transfers: refreshes nearby devices / transfers; disabled during a transfer) and a spinning refresh button on desktop. Follows the Animations setting.
+- **Custom scrollbar**: slim, rounded, brand-gradient thumb that follows light/dark (Chromium/Safari); thin themed bar in Firefox.
+- The header now fits phones from 320 px up (Install moves into Settings on very narrow screens).
 
 ## Performance & resources (v3)
 Measured on the same machine, headless Chromium, previous version vs this one:

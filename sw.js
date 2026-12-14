@@ -1,4 +1,4 @@
-const V='beam-e1f4b01748',SHELL=["/","/dist/app.45c72e1b8e.js","/dist/app.8c7a04ac63.css","/dist/theme.f53eec700a.js","/dist/ro.b7cd5e59ad.js","/manifest.webmanifest","/icons/logo-64.png","/icons/icon-192.png"];
+const V='beam-260b96a9b8',SHELL=["/","/dist/app.830dd62061.js","/dist/app.8236af878a.css","/dist/theme.26bab517f2.js","/dist/ro.bf54f2070e.js","/manifest.webmanifest","/icons/logo-64.png","/icons/icon-192.png"];
 self.addEventListener('install',e=>e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V&&x!=='beam-share').map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
