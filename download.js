@@ -35,7 +35,7 @@ B.viewDownload = function viewDownload(token) {
     const go = () => { const v = $('#pinin').value.replace(/\D/g, ''); if (v.length < 4) { $('#pe').textContent = _('PIN must be 4–8 digits.'); return; } st.pin = v; $('#pgo').disabled = true; st.ws ? sendJoin() : connect(); };
     $('#pgo').onclick = go; $('#pinin').onkeydown = e => { if (e.key === 'Enter') go(); }; $('#pinin').focus();
   }
-  const sendJoin = () => st.ws.send({ t: 'join', token, name: devName(), did, resume: saved, pin: st.pin });
+  const sendJoin = () => { let pid = null; try { pid = sessionStorage.getItem('offer:' + token); } catch {} const pr = pid && B.paired.find(pid); st.ws.send({ t: 'join', token, name: devName(), did, resume: saved, pin: st.pin, pair: pr ? { id: pr.id, key: pr.key } : undefined }); };
   function connect() {
     st.ws = openWS(onMsg, sendJoin, () => {});
     st.tick = setInterval(() => { const e = $('#cd'); const t = fmtDur((st.exp - Date.now() - st.off) / 1000); if (e && e.textContent !== t) e.textContent = t; }, 1000);

@@ -189,3 +189,11 @@ html{overscroll-behavior-y:contain}
 /* ===== narrow phones: the header must never be wider than the screen ===== */
 @media(max-width:520px){.logo span{display:none}.hdr-in{gap:8px}.hdr-act{gap:4px}.hdr-act .icon-btn{width:36px;height:36px}.lang button{padding:6px 8px}#installBtn{padding:6px 10px}}
 @media(max-width:400px){#installBtn{display:none!important}}
+
+/* ===== paired devices ===== */
+.offer{position:fixed;left:0;right:0;margin:0 auto;top:72px;z-index:80;width:min(94vw,520px);display:flex;gap:10px;align-items:center;background:var(--card);border:2px solid var(--pri);border-radius:16px;padding:12px 14px;box-shadow:0 14px 40px rgba(63,107,255,.3);animation:pop .35s ease both}
+.pcard{padding:16px 18px}.pico{position:relative;width:48px;height:48px;border-radius:14px;background:var(--card2);display:grid;place-items:center;color:var(--pri);flex:none}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--mut);flex:none}.dot.ok{background:var(--ok)}.dot.on{background:var(--warn)}.dot.off{background:var(--mut)}
+.pico .dot{position:absolute;right:-3px;bottom:-3px;width:13px;height:13px;border:2px solid var(--card)}
+.chip{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:12.5px}.chip.ok{color:var(--ok)}.chip.on{color:var(--warn)}.chip.off{color:var(--mut)}.chip .ic{width:14px;height:14px}
+.chips button .dot{margin-right:2px}.paircode{font:700 38px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em;margin:8px 0}

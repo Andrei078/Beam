@@ -4,7 +4,7 @@ const B = window.Beam, _ = B._, { $, $$, esc, ic, fmtB, fmtT, fmtDur, fmtDate, s
 const app = () => $('#app');
 
 B.viewSend = function viewSend() {
-  const st = { mode: 'files', files: [], text: '', sess: null, ws: null, recips: new Map(), pcs: new Map(), off: 0, tick: 0, ended: false, online: true, auto: false, ext: 0, key: null, keyB64: '', delivered: 0, stored: false, dur: 86400000, durKey: '24h', cust: { n: 2, u: 'd' }, up: [], stats: null, codeEnabled: true };
+  const st = { mode: 'files', files: [], text: '', sess: null, ws: null, recips: new Map(), pcs: new Map(), off: 0, tick: 0, ended: false, online: true, auto: false, to: [], notified: [], ext: 0, key: null, keyB64: '', delivered: 0, stored: false, dur: 86400000, durKey: '24h', cust: { n: 2, u: 'd' }, up: [], stats: null, codeEnabled: true };
   const total = () => st.files.reduce((a, f) => a + f.file.size, 0);
   const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);
   B.busy = false;
@@ -26,6 +26,7 @@ B.viewSend = function viewSend() {
       <input class="field" id="desc" maxlength="120" placeholder="${esc(_('Optional description (shown to nearby devices)'))}" style="margin-top:14px">
       <div class="row gap wrapf" style="margin-top:10px"><input class="field grow" id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="${esc(_('Optional PIN (4–8 digits)'))}" style="min-width:180px"></div>
       <label class="row gap sm" id="e2erow" style="margin-top:12px;align-items:flex-start"><input type="checkbox" class="chk" id="e2e" ${e2eOK ? '' : 'disabled'}><span><b>${_('End-to-end encryption for the server relay')}</b><br><span class="muted">${e2eOK ? _('The key stays in the link/QR and never reaches the server. Recipients must open the link or scan the QR to use the relay (direct transfers are always encrypted).') : _('Needs HTTPS: recipients must open a secure (https://) link to decrypt. Run Beam with HTTPS (see README).')}</span></span></label>
+      ${B.paired.list().length ? `<div id="targets" style="margin-top:16px"><div class="muted sm" style="margin-bottom:6px">${ic('phone')} ${_('Send straight to my devices (optional)')}</div><div class="chips" id="tchips" style="margin-top:0"></div><div class="muted sm" id="tnote" style="margin-top:6px"></div></div>` : ''}
       ${S.cfg.stored && S.cfg.stored.allowed ? `<div id="deliv" style="margin-top:16px"><div class="seg2" role="tablist"><button data-k="live" class="${st.stored ? '' : 'on'}">${ic('zap')} ${_('Direct · 5 min')}</button><button data-k="stored" class="${st.stored ? 'on' : ''}">${ic('clock')} ${_('Saved on server · up to 7 days')}</button></div>
         <div id="storedBox" ${st.stored ? '' : 'hidden'}><div class="chips" id="chips"></div><div class="row gap" id="custom" hidden style="margin-top:8px"><input class="field" id="durn" type="number" min="1" max="168" value="${st.cust.n}" style="max-width:110px"><select id="duru" class="sel"><option value="h" ${st.cust.u === 'h' ? 'selected' : ''}>${_('hours')}</option><option value="d" ${st.cust.u === 'd' ? 'selected' : ''}>${_('days')}</option></select></div><div class="note sm" id="sNote" style="margin-top:10px"></div></div></div>` : ''}
       <div class="row gap wrapf" style="margin-top:14px"><button class="btn pri lg grow" id="go">${st.stored ? _('Upload and create link') : _('Start transfer')}</button></div>
@@ -38,7 +39,15 @@ B.viewSend = function viewSend() {
     ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
     drop.addEventListener('drop', e => add([...e.dataTransfer.files]));
     $('#tx').oninput = e => { st.text = e.target.value; draw(); }; $('#pin').oninput = e => e.target.value = e.target.value.replace(/\D/g, '');
-    $('#go').onclick = start; draw(); bindDeliv();
+    $('#go').onclick = start; draw(); bindDeliv(); bindTargets();
+  }
+  /* ---------- "send straight to my devices": paired devices are told at once and open the download without approval ---------- */
+  function bindTargets() {
+    if (!$('#targets')) return; const pre = new URLSearchParams(location.search).get('to'); if (pre && B.paired.find(pre) && !st.to.includes(pre)) st.to.push(pre);
+    const drawT = () => { $('#tchips').innerHTML = B.paired.list().map(p => { const pe = B.peerOf(p.id), s = B.peerStatus(pe), nm = p.label || (pe && pe.name) || p.name; return `<button data-p="${p.id}" class="${st.to.includes(p.id) ? 'on' : ''}"><i class="dot ${s.k}"></i> ${esc(nm)} <span class="muted sm" style="color:inherit;opacity:.8">· ${s.t}</span></button>`; }).join('');
+      $('#tnote').textContent = st.to.length ? _('They get the files instantly and the download opens by itself — no approval needed. Encryption for the relay is off for these transfers.') : ''; if (st.to.length && $('#e2e')) { $('#e2e').checked = false; $('#e2e').disabled = true; } else if ($('#e2e') && B.hasCrypto) $('#e2e').disabled = false; };
+    $('#tchips').onclick = e => { const b = e.target.closest('button'); if (!b) return; const id = b.dataset.p; st.to = st.to.includes(id) ? st.to.filter(x => x !== id) : [...st.to, id]; drawT(); };
+    st.offPresence && st.offPresence(); st.offPresence = B.presence.on(drawT); B.presence.start(); drawT();
   }
   /* ---------- delivery: direct (5 min, sender stays online) or saved on the server (up to 7 days) ---------- */
   const PRESETS = [['1 h', 3600000], ['6 h', 21600000], ['24 h', 86400000], ['3 d', 259200000], ['7 d', 604800000]];
@@ -84,11 +93,11 @@ B.viewSend = function viewSend() {
   async function start() {
     const text = st.mode === 'text', pin = ($('#pin').value || '').trim();
     if (pin && !/^\d{4,8}$/.test(pin)) return toast(_('PIN must be 4–8 digits.'), 'err');
-    if (!text && !st.files.length) return; $('#go').disabled = true; $('#go').textContent = _('Creating…'); st.desc = text ? '' : $('#desc').value; st.pin = pin; st.useE2E = !text && B.hasCrypto && $('#e2e') && $('#e2e').checked && !$('#e2erow').hidden;
+    if (!text && !st.files.length) return; $('#go').disabled = true; $('#go').textContent = _('Creating…'); st.desc = text ? '' : $('#desc').value; st.pin = pin; st.useE2E = !text && B.hasCrypto && $('#e2e') && $('#e2e').checked && !$('#e2erow').hidden && !st.to.length;
     try { if (st.useE2E) { const k = await B.e2e.gen(); st.key = k.key; st.keyB64 = k.b64; } } catch { st.useE2E = false; }
     try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch {}
     st.ws = openWS(onMsg, () => { st.online = true; setConn(); st.ws.send(st.sess ? { t: 'resume', sid: st.sess.sid, skey: st.sess.skey } : { t: 'create', name: devName(), desc: st.desc, visible: !store.get('priv', false), did,
-      text: text ? st.text : '', pin, e2e: st.useE2E, stored: st.stored, duration: st.dur, files: text ? [] : st.files.map(x => ({ name: x.file.name, size: x.file.size, type: x.file.type, thumb: x.thumb })) }); }, () => { st.online = false; setConn(); });
+      text: text ? st.text : '', pin, e2e: st.useE2E, stored: st.stored, duration: st.dur, to: st.to.map(id => { const p = B.paired.find(id); return p && { id, key: p.key }; }).filter(Boolean), files: text ? [] : st.files.map(x => ({ name: x.file.name, size: x.file.size, type: x.file.type, thumb: x.thumb })) }); }, () => { st.online = false; setConn(); });
     document.addEventListener('visibilitychange', onVis); B.busy = true;
   }
   const leaveGuard = e => { e.preventDefault(); e.returnValue = ''; };   // closing the tab mid-upload would leave the transfer incomplete
@@ -97,7 +106,7 @@ B.viewSend = function viewSend() {
   function onVis() { if (document.visibilityState === 'visible' && st.sess && !st.ended) { st.ws && st.ws.ensure(); verify(); wake(); } }
   function onMsg(m) {
     switch (m.t) {
-      case 'created': st.sess = m; st.off = m.now - Date.now(); st.ids = m.ids; st.span = m.expires - m.now; st.stored = !!m.stored; st.codeEnabled = m.codeEnabled !== false;
+      case 'created': st.sess = m; st.off = m.now - Date.now(); st.ids = m.ids; st.span = m.expires - m.now; st.stored = !!m.stored; st.codeEnabled = m.codeEnabled !== false; st.notified = m.notified || [];
         if (st.stored) B.mine.add({ sid: m.sid, token: m.token, skey: m.skey, code: m.code, codeEnabled: st.codeEnabled, stored: true, created: Date.now(), expires: m.expires, maxExp: m.maxExp, kind: st.mode, count: st.mode === 'text' ? 1 : st.files.length, size: st.mode === 'text' ? st.text.length : total(), key: st.keyB64, pin: !!st.pin, e2e: st.useE2E,
           summary: st.mode === 'text' ? '' : st.files[0].file.name + (st.files.length > 1 ? ' +' + (st.files.length - 1) : ''), files: st.mode === 'text' ? [] : st.files.map((x, i) => ({ id: m.ids[i], name: x.file.name, size: x.file.size })) });
         addHist({ dir: 'sent', count: st.mode === 'text' ? 1 : st.files.length, size: st.mode === 'text' ? st.text.length : total(), kind: st.mode }); session(); if (st.stored) startUploads(); break;
@@ -164,7 +173,7 @@ B.viewSend = function viewSend() {
   function session() {
     window.scrollTo(0, 0);                                         // the previous screen may have been scrolled (user pressed Start at the bottom)
     const link = linkFor(st.sess.token, st.keyB64), code = st.sess.code, qr = '/api/qr.png?u=' + encodeURIComponent(link), text = st.mode === 'text';
-    app().innerHTML = `<div class="page-t"><h1>${st.stored ? _('Saved on the server') : _('Ready to receive')}</h1><p>${st.stored ? _('Share the link or QR. You can close this page after the upload finishes — the transfer stays valid until {d}.', { d: '<b>' + fmtDate(st.sess.expires) + '</b>' }) : _('Share any one of these with the other device. Keep this tab open.')} <span id="cs"></span></p></div>
+    app().innerHTML = `<div class="page-t"><h1>${st.stored ? _('Saved on the server') : _('Ready to receive')}</h1><p>${st.stored ? _('Share the link or QR. You can close this page after the upload finishes — the transfer stays valid until {d}.', { d: '<b>' + fmtDate(st.sess.expires) + '</b>' }) : _('Share any one of these with the other device. Keep this tab open.')} <span id="cs"></span></p>${st.notified.length ? `<div class="muted sm" style="margin-top:6px">${ic('phone')} ${st.notified.map(n => `<b>${esc(n.name)}</b> ${n.online ? _('was notified') : _('will be notified when it connects')}`).join(' · ')}</div>` : ''}</div>
     <div id="pend"></div>
     <div class="card"><div class="sess"><img class="qr" src="${qr}" alt="${esc(_('QR code for transfer'))}"><div>
       ${st.codeEnabled ? `<div class="muted sm">${_('6-digit code')}${st.pin ? ' · ' + ic('lock') + ' ' + _('PIN required') : ''}${st.useE2E ? ' · ' + _('end-to-end encrypted relay') : ''}</div><div class="code">${code.split('').map((d, i) => `<span style="--i:${i}">${d}</span>`).join('')}</div>` : `<div class="note sm" style="margin-bottom:10px">${ic('lock')} ${_('The 6-digit code is off for this transfer. Use the link or QR (or set a PIN to enable the code).')}${st.pin ? ' · ' + _('PIN required') : ''}${st.useE2E ? ' · ' + _('end-to-end encrypted relay') : ''}</div>`}
@@ -232,7 +241,7 @@ B.viewSend = function viewSend() {
     $$('[data-k]', box).forEach(b => b.onclick = () => { st.ws.send({ t: 'kick', rid: b.dataset.k }); st.recips.delete(b.dataset.k); st.pcs.get(b.dataset.k)?.close(); drawR(); });
     if (st.stored) drawStats();
   }
-  function cleanup() { try { st.cur && st.cur.abort(); } catch {} window.removeEventListener('beforeunload', leaveGuard); clearInterval(st.tick); clearInterval(st.sync); document.removeEventListener('visibilitychange', onVis); try { st.wl && st.wl.release(); } catch {} st.ws && st.ws.close(); st.pcs.forEach(p => p.close()); B.busy = false; }
+  function cleanup() { try { st.cur && st.cur.abort(); } catch {} st.offPresence && st.offPresence(); window.removeEventListener('beforeunload', leaveGuard); clearInterval(st.tick); clearInterval(st.sync); document.removeEventListener('visibilitychange', onVis); try { st.wl && st.wl.release(); } catch {} st.ws && st.ws.close(); st.pcs.forEach(p => p.close()); B.busy = false; }
   function end(why) {
     if (st.ended) return; st.ended = true; cleanup(); window.scrollTo(0, 0);
     app().innerHTML = `<div class="card center view-in" style="margin-top:60px;padding:48px 24px"><div class="big-ic">${ic(why === 'expired' ? 'clock' : why === 'lost' ? 'alert' : 'x', 'xl')}</div><h2 style="margin:0 0 6px">${why === 'cancelled' ? _('Transfer cancelled') : why === 'lost' ? _('Transfer lost') : _('Transfer expired')}</h2><p class="muted">${why === 'lost' ? _('The server no longer knows this transfer — it was probably restarted. Start a new one.') : _('The code, QR code and link no longer work, and any temporary files were deleted.')}</p>${st.delivered ? `<p>${B.n(st.delivered, 'recipient', 'recipients')} ${_('received everything')} ✓</p>` : ''}<a class="btn pri" href="/send" data-link>${_('Send more')}</a></div>`;

@@ -17,7 +17,7 @@ const P = { // Lucide icon paths
   plus: '<path d="M5 12h14M12 5v14"/>', alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>', camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>', text: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>', image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
   left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', share: '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M16 6l-4-4-4 4M12 2v13"/>', external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>', list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>', loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>', timer: '<path d="M10 2h4M12 14l3-3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"/>'
+  home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>', trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>', list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>', loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>', timer: '<path d="M10 2h4M12 14l3-3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"/>'
 };
 const ic = (n, c = '') => `<svg class="ic ${c}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 const fmtB = b => { if (b < 1024) return b + ' B'; const u = ['KB', 'MB', 'GB', 'TB']; let i = -1; do { b /= 1024; i++; } while (b >= 1024 && i < 3); return b.toFixed(b < 10 ? 2 : 1) + ' ' + u[i]; };
@@ -29,6 +29,11 @@ const store = { get(k, d) { try { const v = JSON.parse(localStorage.getItem(k));
 const UA = navigator.userAgent, isIOS = /iP(hone|ad|od)/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), isMobile = /Android|iP(hone|ad|od)/.test(UA) || isIOS;
 const guessDevice = () => /iPhone/.test(UA) ? 'iPhone' : isIOS ? 'iPad' : /Android/.test(UA) ? (/Mobile/.test(UA) ? 'Android Phone' : 'Android Tablet') : /Windows/.test(UA) ? 'Windows PC' : /Mac/.test(UA) ? 'MacBook' : /CrOS/.test(UA) ? 'Chromebook' : 'Linux PC';
 const did = (() => { let d = store.get('did'); if (!d) { d = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''); store.set('did', d); } return d; })();
+// secret that proves "this is the same device" to the server (never shown to other devices); pairs are the permanent associations with my other devices
+const devKey = (() => { let d = store.get('devKey'); if (!d) { d = Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(16).padStart(2, '0')).join(''); store.set('devKey', d); } return d; })();
+const paired = { list: () => store.get('paired', []), save: l => store.set('paired', l), find: id => paired.list().find(p => p.id === id),
+  add(p) { paired.save([...paired.list().filter(x => x.id !== p.id && x.did !== p.did), { ...p, since: Date.now() }]); }, remove(id) { paired.save(paired.list().filter(p => p.id !== id)); },
+  update(id, patch) { paired.save(paired.list().map(p => p.id === id ? { ...p, ...patch } : p)); }, clear() { paired.save([]); } };
 const devName = () => store.get('dname', guessDevice() + ' ' + did.slice(0, 3).toUpperCase());
 const devIcon = t => /iPhone|Android Phone|iPad|Tablet/.test(t) ? 'phone' : 'monitor';
 const modeLabel = m => ({ direct: _('Direct connection'), local: _('Local network'), relay: _('Secure relay (TURN)'), server: _('Secure server connection'), connecting: _('Connecting…') }[m] || m);
@@ -151,7 +156,7 @@ B.uploadStored = (sess, fid, idx, file, key, onProgress) => {
   return { promise, abort() { stopped = true; xhr && xhr.abort(); } };
 };
 
-Object.assign(B, { $, $$, esc, ic, fmtB, fmtT, fmtDur, fmtDate, mine, store, UA, isIOS, isMobile, guessDevice, did, devName, devIcon, modeLabel, badge, S, base, linkFor, addHist, reduced, toast, notify, copy,
+Object.assign(B, { devKey, paired, $, $$, esc, ic, fmtB, fmtT, fmtDur, fmtDate, mine, store, UA, isIOS, isMobile, guessDevice, did, devName, devIcon, modeLabel, badge, S, base, linkFor, addHist, reduced, toast, notify, copy,
   beep, vibrate, confetti, reveal, okMark, ring, setRing, openWS, thumb, fcard, extOf, trusted, hasCrypto, b64u, unb64u, e2e, ICONS: P });
 B.fx = { beep, vibrate, confetti, reveal };
 })();

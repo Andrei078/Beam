@@ -87,6 +87,7 @@ function createSession(ws, req, m) {
   if (!Array.isArray(m.files)) m.files = [];
   if ((!m.files.length && !text.trim()) || m.files.length > MAX_FILES) throw new Error(`Select 1–${MAX_FILES} files.`);
   const pin = String(m.pin || ''); if (pin && !/^\d{4,8}$/.test(pin)) throw new Error('PIN must be 4–8 digits.');
+  const to = []; if (Array.isArray(m.to)) for (const x of m.to.slice(0, 10)) { const v = verifyPairKey(x && x.id, String(m.did || ''), x && x.key); if (v && !to.some(t => t.id === v.p.id)) to.push({ id: v.p.id, did: v.other.did, name: v.other.name }); }   // only my own paired devices
   const stored = !!m.stored; if (stored && !ALLOW_STORED) throw new Error('Storing transfers on the server is disabled here.');
   let duration = TTL; if (stored) { duration = Math.round(Number(m.duration)); if (!Number.isFinite(duration) || duration < STORE_MIN_MS || duration > STORE_MAX_MS) throw new Error('Invalid duration.'); }
   const sid = rnd(12), dir = path.join(stored ? DATA : TMP, sid), files = new Map(); let total = 0;
@@ -103,7 +104,7 @@ function createSession(ws, req, m) {
   if (stored && storedBytes() + total > MAX_STORED_TOTAL) throw new Error('The server’s storage for long transfers is full. Try again later or send less data.');
   fs.mkdirSync(dir, { mode: 0o700 });
   const s = {
-    sid, token: crypto.randomBytes(16).toString('hex'), code: newCode(), skey: rnd(24), expires: Date.now() + duration, dir, files, recips: new Map(), stored, downloads: new Map(),
+    sid, token: crypto.randomBytes(16).toString('hex'), code: newCode(), skey: rnd(24), expires: Date.now() + duration, dir, files, recips: new Map(), stored, downloads: new Map(), to,
     text, e2e: !!m.e2e, created: Date.now(), maxExp: Date.now() + (stored ? STORE_MAX_MS : 30 * 60000),
     pinSalt: pin ? rnd(8) : '', pinHash: '',
     name: clean(m.name, 40) || deviceType(req.headers['user-agent']), type: deviceType(req.headers['user-agent']),
@@ -122,7 +123,7 @@ function createSession(ws, req, m) {
 /* ---------- stored transfers: quota, persistence, statistics ---------- */
 const storedBytes = () => { let t = 0; for (const x of sessions.values()) if (x.stored) for (const f of x.files.values()) t += f.size; return t; };
 function metaOf(s) { return { sid: s.sid, token: s.token, code: s.code, skey: s.skey, created: s.created, expires: s.expires, maxExp: s.maxExp, name: s.name, type: s.type, desc: s.desc, visible: false, did: s.did, net: s.net,
-  text: s.text, e2e: s.e2e, noCode: s.noCode, pinSalt: s.pinSalt, pinHash: s.pinHash, stored: true,
+  text: s.text, e2e: s.e2e, noCode: s.noCode, pinSalt: s.pinSalt, pinHash: s.pinHash, stored: true, to: s.to,
   files: [...s.files.values()].map(f => ({ id: f.id, name: f.name, size: f.size, type: f.type, thumb: f.thumb, state: f.state === 'ready' ? 'ready' : 'none' })),
   downloads: [...s.downloads.values()].map(d => ({ key: d.key, name: d.name, device: d.device, at: d.at, n: d.n, bytes: d.bytes, files: [...d.files] })) }; }
 function persistNow(s) { try { const f = path.join(s.dir, 'meta.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(metaOf(s)), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); } catch {} }
@@ -151,6 +152,55 @@ function extendSession(s, ms) {
 }
 const viewOf = s => ({ sid: s.sid, found: true, token: s.token, stored: !!s.stored, created: s.created, expires: s.expires, maxExp: s.maxExp, now: Date.now(), codeEnabled: !s.noCode, code: s.noCode ? null : s.code, pin: !!s.pinHash, e2e: !!s.e2e,
   files: [...s.files.values()].map(f => ({ id: f.id, name: f.name, size: f.size, state: f.state })), stats: statsOf(s), online: !!s.sender, recipients: s.recips.size, text: !!s.text });
+/* ---------- permanently paired devices: identity, pairing keys, presence, "at home" ---------- */
+// A device proves who it is with a secret key (never shown to others). Two devices become "paired" by exchanging a code once; each side gets
+// its own random pair key (server keeps only hashes). Pairs, names and the home-network fingerprint are saved in DATA_DIR/devices.json.
+// IP addresses are never stored: a network is represented by a salted hash, used only to compare "same network" / "at home".
+const DEV_FILE = path.join(DATA, 'devices.json'), sha256 = x => crypto.createHash('sha256').update(String(x)).digest('base64url'), DID_RE = /^[0-9a-f]{24}$/, KEY_RE = /^[\w-]{20,64}$/;
+let devSalt = rnd(16); const profiles = new Map(), pairsM = new Map(), pairsOf = new Map(), devWS = new Map(), offers = new Map(), offerByCode = new Map();
+const nid = ip => sha256(devSalt + netKey(ip)).slice(0, 16);
+let _dt = null;
+function saveDev() { if (_dt) return; _dt = setTimeout(() => { _dt = null; try { const f = DEV_FILE + '.tmp'; fs.writeFileSync(f, JSON.stringify({ salt: devSalt, profiles: [...profiles].map(([did, p]) => [did, { kh: p.kh, name: p.name, type: p.type, home: p.home || null, at: p.at }]), pairs: [...pairsM.values()] }), { mode: 0o600 }); fs.renameSync(f, DEV_FILE); } catch {} }, 800); }
+function loadDev() { try { const d = JSON.parse(fs.readFileSync(DEV_FILE, 'utf8')); devSalt = d.salt || devSalt;
+  for (const p of d.pairs || []) { pairsM.set(p.id, p); for (const x of [p.a.did, p.b.did]) (pairsOf.get(x) || pairsOf.set(x, new Set()).get(x)).add(p.id); }
+  for (const [did, p] of d.profiles || []) if (pairsOf.has(did) || Date.now() - (p.at || 0) < 90 * 864e5) profiles.set(did, p); } catch {} }
+loadDev();
+function authDev(did, key, create = true) {
+  did = String(did || ''); key = String(key || ''); if (!DID_RE.test(did) || !KEY_RE.test(key)) return null; const kh = sha256(key); let p = profiles.get(did);
+  if (!p) { if (!create || profiles.size > 20000) return null; p = { kh, name: '', type: 'Device', home: null, at: Date.now() }; profiles.set(did, p); saveDev(); return p; }
+  return safeEq(kh, p.kh) ? p : null;     // first key seen for a device id wins (trust on first use)
+}
+const sideOf = (p, did) => p.a.did === did ? p.a : p.b.did === did ? p.b : null;
+function verifyPairKey(id, did, key) { const p = pairsM.get(String(id || '')); if (!p) return null; const me = sideOf(p, String(did || '')); if (!me || !safeEq(sha256(String(key || '')), me.kh)) return null; return { p, me, other: me === p.a ? p.b : p.a }; }
+const isOnline = did => !!(devWS.get(did) && devWS.get(did).size);
+function peersFor(did, allowed) {
+  const mine = profiles.get(did) || {}, out = [];
+  for (const id of pairsOf.get(did) || []) { if (allowed && !allowed.has(id)) continue; const p = pairsM.get(id); if (!p) continue; const other = sideOf(p, did) === p.a ? p.b : p.a, pr = profiles.get(other.did) || {}, on = isOnline(other.did);
+    out.push({ id, did: other.did, name: pr.name || other.name, type: pr.type || 'Device', online: on, lastSeen: pr.at || p.at, same: on && !!pr.net && pr.net === mine.net, home: !!pr.home, atHome: on && !!pr.home && pr.net === pr.home }); }
+  return out;
+}
+function pushPeers(did) { const p = profiles.get(did) || {}; for (const w of devWS.get(did) || []) send(w, { t: 'peers', peers: peersFor(did, w.ctx.pairs), me: { home: !!p.home, atHome: !!p.home && p.home === p.net } }); }
+function presenceChanged(did) { pushPeers(did); for (const id of pairsOf.get(did) || []) { const p = pairsM.get(id); if (p) pushPeers((sideOf(p, did) === p.a ? p.b : p.a).did); } }
+function removePair(id, notify) {
+  const p = pairsM.get(id); if (!p) return; pairsM.delete(id);
+  for (const x of [p.a.did, p.b.did]) { const st = pairsOf.get(x); if (st) { st.delete(id); if (!st.size) pairsOf.delete(x); } }
+  saveDev(); if (notify) for (const x of [p.a.did, p.b.did]) { for (const w of devWS.get(x) || []) { w.ctx.pairs.delete(id); send(w, { t: 'unpaired', id }); } pushPeers(x); }
+}
+const offerMsg = (s, pairId) => ({ t: 'incoming', token: s.token, pairId, from: s.name, count: s.files.size, size: [...s.files.values()].reduce((a, f) => a + f.size, 0), desc: s.desc, stored: !!s.stored, pin: !!s.pinHash, text: !!s.text, e2e: !!s.e2e, expires: s.expires, now: Date.now() });
+function notifyIncoming(s) { for (const t of s.to || []) for (const w of devWS.get(t.did) || []) if (w.ctx.pairs.has(t.id)) send(w, offerMsg(s, t.id)); }
+function deliverOffers(did, ws) { for (const s of sessions.values()) { if (s.expires <= Date.now() || !s.to) continue; const t = s.to.find(x => x.did === did); if (t && ws.ctx.pairs.has(t.id) && !s.downloads.has(did) && ![...s.recips.values()].some(r => r.did === did)) send(ws, offerMsg(s, t.id)); } }   // not for offers this device already opened
+function hello(ws, req, m) {
+  const p = authDev(m.did, m.key); if (!p) return send(ws, { t: 'hello-error', reason: 'identity' });
+  const did = String(m.did), set = devWS.get(did) || new Set(); if (set.size >= 6) { try { set.values().next().value.close(); } catch {} }
+  p.name = clean(m.name, 40) || p.name; p.type = deviceType(req.headers['user-agent']); p.net = nid(ipOf(req)); p.at = Date.now();
+  const allowed = new Set(); for (const x of Array.isArray(m.pairs) ? m.pairs.slice(0, 50) : []) if (verifyPairKey(x && x.id, did, x && x.key)) allowed.add(String(x.id));
+  ws.ctx = { role: 'device', did, pairs: allowed }; set.add(ws); devWS.set(did, set); saveDev(); presenceChanged(did); deliverOffers(did, ws);
+}
+function deviceMsg(ws, m) { const did = ws.ctx.did, p = profiles.get(did); if (!p) return; if (m.t === 'name') { p.name = clean(m.name, 40) || p.name; saveDev(); presenceChanged(did); } else if (m.t === 'ping') p.at = Date.now(); }
+function deviceGone(ws) { const did = ws.ctx.did, set = devWS.get(did); if (set) { set.delete(ws); if (!set.size) devWS.delete(did); } const p = profiles.get(did); if (p) { p.at = Date.now(); saveDev(); } presenceChanged(did); }
+function pairTrusted(s, m) { const pr = m.pair, did = String(m.did || ''); if (!pr || !s.to) return false; const t = s.to.find(x => x.id === String(pr.id) && x.did === did); if (!t) return false; const v = verifyPairKey(pr.id, did, pr.key); return !!v && v.other.did === s.did; }
+setInterval(() => { const n = Date.now(); for (const [k, o] of offers) if (o.exp <= n) { offers.delete(k); offerByCode.delete(o.code); } }, 30000).unref();
+
 loadStored();
 
 function approvedPayload(s, r) { return { t: 'approved', rid: r.rid, key: r.key, files: [...s.files.values()].map(pub), text: s.text, e2e: s.e2e, stored: !!s.stored, senderOnline: !!s.sender, device: s.name, desc: s.desc, expires: s.expires, now: Date.now() }; }
@@ -159,9 +209,10 @@ function onMessage(ws, req, m) {
   const c = ws.ctx;
   if (m.t === 'create' && !c) {
     try { const s = createSession(ws, req, m);
-      send(ws, { t: 'created', sid: s.sid, token: s.token, code: s.code, codeEnabled: !s.noCode, stored: s.stored, skey: s.skey, expires: s.expires, maxExp: s.maxExp, now: Date.now(), ids: [...s.files.keys()] });
+      send(ws, { t: 'created', sid: s.sid, token: s.token, code: s.code, codeEnabled: !s.noCode, stored: s.stored, skey: s.skey, expires: s.expires, maxExp: s.maxExp, now: Date.now(), ids: [...s.files.keys()], notified: (s.to || []).map(t => ({ id: t.id, name: t.name, online: isOnline(t.did) })) }); notifyIncoming(s);
     } catch (e) { send(ws, { t: 'error', msg: e.message }); } return;
   }
+  if (m.t === 'hello' && !c) return hello(ws, req, m);
   if (m.t === 'resume' && !c) {
     const s = sessions.get(String(m.sid)); if (!s || s.expires <= Date.now() || !safeEq(m.skey, s.skey)) return send(ws, { t: 'expired', reason: s ? 'expired' : (gone(m.sid) ? gone(m.sid).reason : 'lost') });
     s.sender = ws; ws.ctx = { s, role: 'sender' };
@@ -173,17 +224,18 @@ function onMessage(ws, req, m) {
     const s = live(String(m.token)); if (!s) { const g = gone(m.token); log('join miss:', g ? g.reason : 'unknown token'); return send(ws, { t: 'gone', reason: g ? g.reason : 'unknown' }); }
     const old = m.resume && s.recips.get(String(m.resume.rid));
     if (old && old.key && safeEq(m.resume.key, old.key)) { old.ws = ws; old.status = 'approved'; ws.ctx = { s, role: 'recip', rid: old.rid }; send(ws, approvedPayload(s, old)); send(s.sender, { t: 'status', rid: old.rid, status: 'approved' }); return; }
+    const trusted = pairTrusted(s, m);
     const finishJoin = () => {
       if (ws.readyState !== 1 || ws.ctx || !live(String(m.token))) return;
       if (s.stored) for (const [k, x] of s.recips) if (s.recips.size >= 400 && x.status === 'left') s.recips.delete(k);
       if (s.recips.size >= (s.stored ? 500 : 20)) return send(ws, { t: 'error', msg: 'This transfer has too many recipients.' });
           const r = { rid: rnd(9), ws, name: clean(m.name, 40) || 'Device', device: deviceType(req.headers['user-agent']), did: clean(m.did, 64), status: 'pending', key: null };
     s.recips.set(r.rid, r); ws.ctx = { s, role: 'recip', rid: r.rid };
-    if (s.stored) { r.status = 'approved'; r.key = rnd(18); send(ws, approvedPayload(s, r)); send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did, auto: true }); return; }
+    if (s.stored || trusted) { r.status = 'approved'; r.key = rnd(18); send(ws, approvedPayload(s, r)); send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did, auto: true }); return; }
     send(ws, { t: 'pending', rid: r.rid, device: s.name, expires: s.expires, now: Date.now() });
     send(s.sender, { t: 'joined', rid: r.rid, name: r.name, device: r.device, did: r.did });
     };
-    if (s.pinHash) {                                           // optional PIN: verified server-side with ASYNC scrypt (never blocks other users), 5 tries / 10 min / IP
+    if (s.pinHash && !trusted) {                               // optional PIN (not for my own paired device): verified server-side with ASYNC scrypt (never blocks other users), 5 tries / 10 min / IP
       const pin = String(m.pin || ''); if (!pin) return send(ws, { t: 'pin-required' });
       if (!hit('pin:' + s.sid + ':' + ipOf(req), 5, 600000)) return send(ws, { t: 'pin-locked' });
       if (ws.joining) return; ws.joining = true;
@@ -195,6 +247,7 @@ function onMessage(ws, req, m) {
     finishJoin(); return;
   }
   if (!c) return;
+  if (c.role === 'device') return deviceMsg(ws, m);
   const { s } = c;
   if (s.expires <= Date.now()) return expire(s);
   if (c.role === 'sender') {
@@ -286,9 +339,37 @@ app.post('/api/my/extend', jsonBody, (req, res) => {
   if (!(s.stored ? [3600000, 86400000] : [300000]).includes(ms)) return res.status(400).json({ error: 'bad_duration' });
   const er = extendSession(s, ms); res.json(er ? { ok: false, error: er } : { ok: true, expires: s.expires, now: Date.now() });
 });
+app.post('/api/pair/start', jsonBody, (req, res) => {                 // device A asks for a pairing code (valid 2 minutes)
+  const ip = ipOf(req); if (!hit('ps:' + ip, 10, 600000)) return res.status(429).json({ error: 'rate_limited' });
+  const p = authDev(req.body.did, req.body.key); if (!p) return res.status(403).json({ error: 'identity' }); p.name = clean(req.body.name, 40) || p.name;
+  let code; do code = String(crypto.randomInt(0, 1e8)).padStart(8, '0'); while (offerByCode.has(code));
+  const o = { pid: rnd(12), code, did: String(req.body.did), name: p.name || 'Device', exp: Date.now() + 120000, done: null }; offers.set(o.pid, o); offerByCode.set(code, o); res.json({ pid: o.pid, code, expires: o.exp, now: Date.now() });
+});
+app.get('/api/pair/offer/:pid', (req, res) => { const o = offers.get(req.params.pid); if (!o || o.exp <= Date.now() || o.done) return res.status(404).json({ error: 'invalid' }); res.json({ name: o.name, expires: o.exp, now: Date.now() }); });
+app.post('/api/pair/join', jsonBody, (req, res) => {                  // device B enters the code (or opened the QR link): the pair is created, each side gets its own key
+  const ip = ipOf(req); if (!hit('pj:' + ip, 8, 120000)) return res.status(429).json({ error: 'rate_limited' });
+  const o = req.body.pid ? offers.get(String(req.body.pid)) : offerByCode.get(String(req.body.code || '').replace(/\D/g, '')); if (!o || o.exp <= Date.now() || o.done) return res.status(404).json({ error: 'invalid' });
+  const jp = authDev(req.body.did, req.body.key); if (!jp) return res.status(403).json({ error: 'identity' }); const did = String(req.body.did); if (did === o.did) return res.status(400).json({ error: 'same_device' });
+  for (const id of [...(pairsOf.get(o.did) || [])]) { const q = pairsM.get(id); if (q && sideOf(q, did)) removePair(id, true); }
+  const id = rnd(12), ka = rnd(24), kb = rnd(24), bname = clean(req.body.name, 40) || jp.name || 'Device'; jp.name = bname;
+  const pair = { id, a: { did: o.did, name: o.name, kh: sha256(ka) }, b: { did, name: bname, kh: sha256(kb) }, at: Date.now() }; pairsM.set(id, pair);
+  for (const x of [o.did, did]) (pairsOf.get(x) || pairsOf.set(x, new Set()).get(x)).add(id);
+  o.done = { pair: { id, key: ka, partner: { did, name: bname } } }; offerByCode.delete(o.code); saveDev(); log(`devices paired: ${o.name} <-> ${bname}`);
+  res.json({ ok: true, pair: { id, key: kb, partner: { did: o.did, name: o.name } } });
+});
+app.post('/api/pair/wait', jsonBody, (req, res) => {                  // device A collects its key once B has joined
+  const o = offers.get(String(req.body.pid || '')); if (!o) return res.json({ done: false, expired: true }); if (!authDev(req.body.did, req.body.key, false) || String(req.body.did) !== o.did) return res.status(403).json({ error: 'identity' });
+  if (o.done) { offers.delete(o.pid); return res.json({ done: true, pair: o.done.pair }); } if (o.exp <= Date.now()) { offers.delete(o.pid); offerByCode.delete(o.code); return res.json({ done: false, expired: true }); } res.json({ done: false });
+});
+app.post('/api/pair/unpair', jsonBody, (req, res) => { const v = verifyPairKey(req.body.id, req.body.did, req.body.key); if (!v) return res.status(404).json({ error: 'not_found' }); removePair(v.p.id, true); res.json({ ok: true }); });
+app.post('/api/dev/home', jsonBody, (req, res) => {                   // "this network is my home": only a salted hash of it is stored
+  if (!hit('dv:' + ipOf(req), 60, 60000)) return res.status(429).json({ error: 'rate_limited' }); const p = authDev(req.body.did, req.body.key); if (!p) return res.status(403).json({ error: 'identity' });
+  p.net = nid(ipOf(req)); p.home = req.body.set ? p.net : null; p.at = Date.now(); saveDev(); presenceChanged(String(req.body.did)); res.json({ ok: true, home: !!p.home });
+});
+app.post('/api/dev/me', jsonBody, (req, res) => { if (!hit('dv:' + ipOf(req), 60, 60000)) return res.status(429).json({ error: 'rate_limited' }); const p = authDev(req.body.did, req.body.key); if (!p) return res.status(403).json({ error: 'identity' }); res.json({ home: !!p.home, atHome: !!p.home && p.home === nid(ipOf(req)), name: p.name }); });
 app.get('/api/qr.png', async (req, res) => {
   const u = String(req.query.u || '');
-  if (!/^https?:\/\/[^/\s]{1,100}\/r\/[A-Za-z0-9_-]{16,40}(#k=[A-Za-z0-9_-]{20,64})?$/.test(u)) return res.sendStatus(400);
+  if (!/^https?:\/\/[^/\s]{1,100}\/(r|pair)\/[A-Za-z0-9_-]{16,40}(#k=[A-Za-z0-9_-]{20,64})?$/.test(u)) return res.sendStatus(400);
   res.type('png').send(await QRCode.toBuffer(u, { width: 512, margin: 2, errorCorrectionLevel: 'M' }));
 });
 
@@ -380,7 +461,7 @@ app.get('/manifest.webmanifest', (q, r) => serveAsset(q, r, path.join(ROOT, 'man
 app.get('/dist/:f', (q, r) => /^[\w.-]+\.(js|css)$/.test(q.params.f) ? serveAsset(q, r, path.join(ROOT, 'dist', q.params.f), q.params.f.endsWith('.css') ? 'text/css; charset=utf-8' : JS, 'public, max-age=31536000, immutable') : r.sendStatus(404));   // content-hashed => cache forever
 app.get('/icons/:f', (q, r) => /^[\w.-]+\.png$/.test(q.params.f) ? serveAsset(q, r, path.join(ROOT, 'icons', q.params.f), 'image/png', 'public, max-age=604800', false) : r.sendStatus(404));
 app.post('/share', (q, r) => r.redirect(303, '/send'));   // normally intercepted by the service worker (Android share target)
-app.get(['/', '/send', '/receive', '/transfers', '/r/:token'], (q, r) => serveAsset(q, r, path.join(ROOT, 'index.html'), 'text/html; charset=utf-8', NOCACHE));
+app.get(['/', '/send', '/receive', '/transfers', '/devices', '/pair/:pid', '/r/:token'], (q, r) => serveAsset(q, r, path.join(ROOT, 'index.html'), 'text/html; charset=utf-8', NOCACHE));
 app.use((q, r) => r.status(404).send('Not found'));
 
 /* ---------- server + WebSocket ---------- */
@@ -393,6 +474,7 @@ wss.on('connection', (ws, req) => {
   ws.alive = true; ws.on('pong', () => ws.alive = true); let msgs = 0; const rl = setInterval(() => msgs = 0, 1000);
   ws.on('message', d => { if (++msgs > 200) return; let m; try { m = JSON.parse(d); } catch { return; } if (m && typeof m === 'object') try { onMessage(ws, req, m); } catch (e) { console.error(e); } });
   ws.on('close', () => { clearInterval(rl); const c = ws.ctx; if (!c) return;
+    if (c.role === 'device') return deviceGone(ws);
     if (c.role === 'sender' && c.s.sender === ws) { c.s.sender = null; c.s.recips.forEach(r => send(r.ws, { t: 'sender-offline' })); }
     if (c.role === 'recip') { const r = c.s.recips.get(c.rid); if (r && r.ws === ws) { r.ws = null; if (r.status === 'pending') c.s.recips.delete(r.rid); else r.status = 'left'; send(c.s.sender, { t: 'left', rid: c.rid }); } } });
 });

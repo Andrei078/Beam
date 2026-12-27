@@ -10,12 +10,13 @@ B.route = function route() {
   teardown(); teardown = () => {}; B.refresher = null; window.scrollTo(0, 0);
   app.classList.remove('view-in'); void app.offsetWidth; app.classList.add('view-in');
   const p = location.pathname, m = p.match(/^\/r\/([\w-]{16,40})$/);
-  const td = m ? B.viewDownload(m[1]) : p === '/send' ? B.viewSend() : p === '/receive' ? B.viewReceive() : p === '/transfers' ? B.viewTransfers() : viewHome();
+  const pm = p.match(/^\/pair\/([\w-]{8,40})$/);
+  const td = pm ? B.viewPair(pm[1]) : p === '/devices' ? B.viewDevices() : m ? B.viewDownload(m[1]) : p === '/send' ? B.viewSend() : p === '/receive' ? B.viewReceive() : p === '/transfers' ? B.viewTransfers() : viewHome();
   if (typeof td === 'function') teardown = td;
   B.fx.reveal(app); B.updateMineBadge();
   if (location.hash && !m) setTimeout(() => $(location.hash)?.scrollIntoView({ behavior: 'smooth' }), 60);
 };
-document.addEventListener('click', e => { const a = e.target.closest('a[data-link]'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); const u = new URL(a.href); history.pushState({}, '', u.pathname + u.hash); B.route(); } });
+document.addEventListener('click', e => { const a = e.target.closest('a[data-link]'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); const u = new URL(a.href); history.pushState({}, '', u.pathname + u.search + u.hash); B.route(); } });
 addEventListener('popstate', B.route);
 
 /* ---------- home ---------- */
@@ -30,7 +31,7 @@ function viewHome() {
     <div class="cta">
       <a href="/send" data-link class="card"><div class="ico">${ic('upload', 'lg')}</div><h2>${_('Send files')}</h2><p>${_('Choose files and share them instantly.')}</p></a>
       <a href="/receive" data-link class="card"><div class="ico alt">${ic('download', 'lg')}</div><h2>${_('Receive files')}</h2><p>${_('Scan a QR code, enter a code or find a nearby device.')}</p></a>
-    </div>${B.mine.active().length ? `<a href="/transfers" data-link class="card mini">${ic('clock')} <span>${_('You have {n} saved transfer(s) active', { n: B.mine.active().length })}</span> ${ic('right')}</a>` : ''}</section>
+    </div>${(() => { const n = B.paired.list().length, o = B.presence.peers.filter(x => x.online).length; return `<a href="/devices" data-link class="card mini">${ic('phone')} <span>${n ? _('{n} paired device(s) · {o} online', { n, o }) : _('Pair your own devices for one-tap sending')}</span> ${ic('right')}</a>`; })()}${B.mine.active().length ? `<a href="/transfers" data-link class="card mini">${ic('clock')} <span>${_('You have {n} saved transfer(s) active', { n: B.mine.active().length })}</span> ${ic('right')}</a>` : ''}</section>
   <section class="s rv" style="position:relative"><button class="icon-btn rf abs" id="nbrf" aria-label="${esc(_('Refresh'))}" title="${esc(_('Refresh'))}">${ic('loader')}</button><h2>${_('Nearby devices')}</h2><p class="lead">${_('Senders on your network that are ready to share right now.')}</p><div id="nb" class="flist"></div></section>
   <section class="s" id="how"><h2 class="rv">${_('How it works')}</h2><p class="lead rv">${_('Four steps. No account, no install required.')}</p><div class="grid3 steps" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
     ${[['Pick files', 'Drop any files or text into Beam. Nothing is uploaded yet.'], ['Share a code', 'You get a QR code, a 6-digit code and a link, valid for 5 minutes.'], ['Approve', 'The other device connects and you approve it.'], ['Transfer', 'Files go device-to-device when possible, or via a temporary secure relay.']].map((s, i) => `<div class="card step rv" style="--i:${i}"><h3>${_(s[0])}</h3><p class="muted">${_(s[1])}</p></div>`).join('')}</div></section>
@@ -60,7 +61,7 @@ const drawMotionHint = () => { const sys = document.documentElement.dataset.moti
 function drawTrusted() { const l = trusted.list(); $('#trustedList').innerHTML = l.length ? l.map(t => `<div class="trusted"><span>${ic('phone')} ${esc(t.name)}</span><button type="button" class="btn ghost sm danger" data-rt="${esc(t.id)}">${_('Remove')}</button></div>`).join('') : `<div class="muted sm">${_('No trusted devices yet. Use “Approve & trust” when someone connects.')}</div>`;
   $$('[data-rt]').forEach(b => b.onclick = () => { trusted.remove(b.dataset.rt); drawTrusted(); }); }
 $('#settingsBtn').onclick = () => { $('#setName').value = B.devName(); $('#setAuto').checked = store.get('auto', false); $('#setPriv').checked = store.get('priv', false); $('#setSound').checked = store.get('sound', true); $('#setMotion').value = store.get('motion', 'auto'); drawMotionHint(); $('#diagOut').hidden = true; drawTrusted(); sd.showModal(); };
-const saveSettings = () => { store.set('dname', $('#setName').value.trim().slice(0, 40) || B.guessDevice()); store.set('auto', $('#setAuto').checked); store.set('priv', $('#setPriv').checked); store.set('sound', $('#setSound').checked); store.set('motion', $('#setMotion').value); B.applyMotion(); drawMotionHint(); };
+const saveSettings = () => { store.set('dname', $('#setName').value.trim().slice(0, 40) || B.guessDevice()); store.set('auto', $('#setAuto').checked); store.set('priv', $('#setPriv').checked); store.set('sound', $('#setSound').checked); B.presence.rename(); store.set('motion', $('#setMotion').value); B.applyMotion(); drawMotionHint(); };
 sd.addEventListener('close', saveSettings); ['setName', 'setAuto', 'setPriv', 'setSound', 'setMotion'].forEach(id => { $('#' + id).addEventListener('change', saveSettings); $('#' + id).addEventListener('input', saveSettings); });
 $('#diagBtn').onclick = async () => {
   const out = $('#diagOut'); out.hidden = false; out.textContent = _('Checking…'); const L = [];
@@ -82,6 +83,7 @@ $('#installBtn').onclick = async () => {
   if (deferred) { deferred.prompt(); await deferred.userChoice; deferred = null; showInstall(false); return; }
   $('#installBody').innerHTML = isIOS ? `<p>${_('In Safari, tap the <b>Share</b> button, then <b>Add to Home Screen</b>.')}</p>` : `<p>${_('Use your browser’s menu → <b>Install app</b> / <b>Add to Home screen</b>.')}</p>`; $('#installDlg').showModal();
 };
+$('#devLink').addEventListener('click', () => sd.close());
 $('#install2').onclick = () => { sd.close(); $('#installBtn').onclick(); };   // narrow screens: the header button is hidden, Settings has the same action
 if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
@@ -96,5 +98,5 @@ if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.reg
 
 /* ---------- boot ---------- */
 fetch('/api/config').then(r => r.json()).then(c => { Object.assign(S.cfg, c); S.ok = true; }).then(() => B.ready).then(() => B.applyStatic()).catch(() => { $('#footNote').textContent = _('Server unreachable'); })
-  .finally(() => { const hideSplash = () => { const sp = $('#splash'); if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 500); } }; if (S.ok) { B.route(); return hideSplash(); } hideSplash(); app.innerHTML = `<div class="card center" style="margin-top:60px;padding:44px 24px"><div class="big-ic">${ic('alert', 'xl')}</div><h2 style="margin:0 0 6px">${_('Can’t reach the Beam server')}</h2><p class="muted">${_('Beam needs its backend. Run <code>npm start</code> in the project folder and open the printed address (for example <b>http://localhost:3000</b>) — don’t open <code>index.html</code> directly or from another static server.')}</p><button class="btn pri" onclick="location.reload()">${_('Retry')}</button></div>`; });
+  .finally(() => { const hideSplash = () => { const sp = $('#splash'); if (sp) { sp.classList.add('out'); setTimeout(() => sp.remove(), 500); } }; if (S.ok) { B.route(); B.presence.start(); return hideSplash(); } hideSplash(); app.innerHTML = `<div class="card center" style="margin-top:60px;padding:44px 24px"><div class="big-ic">${ic('alert', 'xl')}</div><h2 style="margin:0 0 6px">${_('Can’t reach the Beam server')}</h2><p class="muted">${_('Beam needs its backend. Run <code>npm start</code> in the project folder and open the printed address (for example <b>http://localhost:3000</b>) — don’t open <code>index.html</code> directly or from another static server.')}</p><button class="btn pri" onclick="location.reload()">${_('Retry')}</button></div>`; });
 })();

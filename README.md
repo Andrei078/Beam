@@ -82,6 +82,15 @@ In *Send* choose **Saved on server · up to 7 days** and pick 1 h / 6 h / 24 h /
 | `MAX_STORED_MB` | 20480 | total disk quota for saved transfers |
 | `STORED_MIN_MS` | 300000 | shortest allowed duration (testing) |
 
+## Paired devices ("My devices")
+Pair your own phone / laptop once (**My devices**, `/devices`): one shows an 8-digit code + QR (valid 2 minutes, single use), the other types it or scans it.
+- **Names**: each device is shown by its own name (e.g. "Andrei's S25" — set it under My devices; on Android Chrome the model is suggested). You can add a personal label per paired device.
+- **Presence**: paired devices see each other live — *At home*, *On your network*, *Online · another network*, or *Offline · last seen …* (a lightweight WebSocket is opened only if you have at least one pair).
+- **Home by network (IP)**: press *Set this network as Home* on a device. The server compares networks using a **salted hash** of the IP — no IP address is ever written to disk or shown to other devices. A partner is "At home" when it is online from its home network.
+- **One-tap sending**: on *Send*, pick the paired device(s). They are notified instantly; if the page is open it **jumps straight to the download** (or shows a banner / system notification, depending on *Open automatically*), with **no approval and no PIN** because the device proved itself with its pair key. If it is offline the offer waits and is delivered when it connects (also for 7-day saved transfers).
+- **Security**: identity = a secret device key (first claim wins); each pairing gives each side its own random key (the server keeps only hashes) and either side can unpair at any time; pairing codes are rate-limited; an offer only works for the device that owns the key. Use HTTPS on untrusted networks, because keys travel in requests. Server data: `DATA_DIR/devices.json`.
+- Not included: push notifications when the browser is completely closed (needs a push service + HTTPS).
+
 ## Look & feel additions
 - **Launch / refresh animation**: a branded splash (logo pulse + ring) shows while the app starts or the page is refreshed, then fades out. On touch screens there is **custom pull-to-refresh** (home, receive, my transfers: refreshes nearby devices / transfers; disabled during a transfer) and a spinning refresh button on desktop. Follows the Animations setting.
 - **Custom scrollbar**: slim, rounded, brand-gradient thumb that follows light/dark (Chromium/Safari); thin themed bar in Firefox.
@@ -129,7 +138,7 @@ Sources (`core.js`, `send.js`, `styles.css`, `index.src.html`, …) are bundled 
 - Default STUN is Google's; set `STUN_URLS=` to avoid third parties.
 
 ## Tests
-`npm test`: real-server integration test (sessions, approval gate, sanitization, fallback upload/download, Range, ZIP, auth, limits, lockout, server-side expiry + deletion).
+`npm test` runs three real-server suites (core + stored transfers + paired devices, 60+ checks). The older note: real-server integration test (sessions, approval gate, sanitization, fallback upload/download, Range, ZIP, auth, limits, lockout, server-side expiry + deletion).
 
 ## Troubleshooting
 - **Page appears without styling / "Can't reach the Beam server"**: the app must be served by `npm start` (it uses root paths like `/styles.css` and a WebSocket backend). Don't double-click `index.html` and don't serve this folder with another static server. Open `http://localhost:3000`.
